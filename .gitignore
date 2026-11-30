@@ -2,3 +2,4 @@ node_modules/
 *.tmp.mjs
 tools/shots/
 tools/chrome-prof/
+tools/.bake-cache/

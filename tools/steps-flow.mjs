@@ -39,7 +39,7 @@ export default async function (t) {
   // 5) 辅助线: 打开晕弧
   await t.ev(`for (const id of ['tangent', 'cza', 'supralateral', 'parry']) document.querySelector('#arcChips [data-id="' + id + '"]').click(); 1`);
   await t.sleep(2500);
-  console.log('arcs:', await t.ev(`JSON.stringify(Object.fromEntries(Object.entries(__stitch.arcData).map(([k, v]) => [k, v.lines.length])))`));
+  console.log('arcs:', await t.ev(`JSON.stringify(Object.fromEntries(Object.keys(__stitch.S.guides.arcs).filter(k => __stitch.S.guides.arcs[k]).map(k => { const l = __stitch.arcLines(k); return [k, l ? l.length : null]; })))`));
   await t.ev(`__stitch.preset('sun'); 1`); await t.sleep(500); await t.shot(out('07-pano-arcs'));
   // 6) 擦除
   await t.ev(`__stitch.preset('wide'); __stitch.S.cur = 1; __stitch.S.tool = 'erase'; __stitch.refresh(); 1`); await t.sleep(300);

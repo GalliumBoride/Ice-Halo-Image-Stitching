@@ -71,7 +71,7 @@ export default async function (t) {
   await t.ev(`const G = __stitch.S.guides; Object.assign(G.on, { subparhelia: true, sub120: true, subphc: true, p120: true }); for (const k of ['helic', 'subhelic', 'subanthelic', 'tricker', 'tape14', 'tape15', 'tape41', 'tape51']) G.arcs[k] = true; document.getElementById('moreGuides').open = true; __stitch.preset('equi'); __stitch.refresh(); 1`);
   await t.ev(`document.querySelector('#arcChips2 .gchip').click(); document.querySelector('#arcChips2 .gchip').click(); 1`);
   await t.sleep(4000);
-  const arcs = JSON.parse(await t.ev(`JSON.stringify(Object.fromEntries(Object.entries(__stitch.arcData).map(([k, v]) => [k, v.lines.length])))`));
+  const arcs = JSON.parse(await t.ev(`JSON.stringify(Object.fromEntries(Object.keys(__stitch.S.guides.arcs).filter(k => __stitch.S.guides.arcs[k]).map(k => { const l = __stitch.arcLines(k); return [k, l ? l.length : null]; })))`));
   ok('new arcs computed (helic, subhelic, subanthelic, Tricker, Tape)', ['helic', 'subhelic', 'subanthelic', 'tricker', 'tape15', 'tape41', 'tape51'].every(k => arcs[k] > 0), JSON.stringify(arcs));
   ok('Tape 1-4 at 24° marked as not forming', await t.ev(`document.querySelector('[data-id="tape14"]').classList.contains('none')`));
   await t.shot(out('02-new-arcs-equirect'));

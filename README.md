@@ -59,14 +59,15 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 
 - **A photo is a camera.** Each photo is described by a lens model, a field of view and a direction (azimuth from the sun, elevation, rotation). While you align, the view *is* that camera, so the photo is shown undistorted and nothing is approximated.
 - **The photo cannot be dragged, on purpose.** Sliding a photo sideways is not the same as turning the camera. For a 65° photo, sliding it 5° off centre already puts its edges 1.7° off; 20° off centre gives 7.7°. Moving the guide lines instead means you are turning the camera, which is exact.
-- **Halo arcs come from the light-point engine** of [Light-Point Halo Tracer](https://github.com/GalliumBoride/Light-Point-Trace), unchanged. They are checked here against closed-form results: the circumzenithal arc's elevation, the point where the tangent arc touches the 22° halo, and the parhelion position all agree to four decimals.
+- **Halo arcs come from the light-point engine** of [Light-Point Halo Tracer](https://github.com/GalliumBoride/Light-Point-Trace), unchanged, run the same way that tool runs it: the caustic together with the lines that join it to the exact end points, so an arc does not break into pieces. They are checked here against closed-form results: the circumzenithal arc's elevation, the point where the tangent arc touches the 22° halo, and the parhelion position all agree to four decimals.
+- **No waiting for the slow arcs.** Arcs from crystals with two free angles (tangent, lateral, Lowitz, Wegener, subhelic, Tricker) take the engine 0.3–3 s each in a browser. They are computed in advance with that engine for every 0.1° of sun elevation from −10° to 90° and stored in the page (about 0.5 MB), so they appear at once. On a 0.1° step the stored line is the engine's within 0.045°; between steps the page interpolates, then, once the sun stays put, has the engine compute the exact line in the background and swaps it in a few seconds later. Plate and Parry arcs take a few milliseconds and are always computed live.
 - **Preview and export use the same shader**, so the exported image is what you saw.
 
 ## Features
 
 - Lens models for photos: rectilinear, and equidistant, equal-area, stereographic and orthographic fisheye. The starting field of view is read from the photo's 35 mm-equivalent focal length; the 22° halo then calibrates it.
 - Sun elevation from the photo's time and GPS (NOAA solar position, with refraction).
-- Guide lines: circular halos of any radius, parhelia, 120° parhelia, anthelion, subsun, subparhelia, 120° subparhelia, parhelic and subparhelic circles, horizon, elevation circles, azimuth lines; tangent/circumscribed, circumzenithal, circumhorizontal, supralateral, infralateral, Parry and Lowitz arcs; the helic, subhelic and subanthelic arcs, the Wegener and Tricker anthelic arcs and the four Tape arcs (ray paths 1-4, 1-5, 4-1, 5-1 in Parry crystals); plus any custom light path. Paths whose whole set of orientations collapses onto one curve (subhelic, Tricker) are traced as that curve. An arc that cannot form at the current sun elevation is marked.
+- Guide lines: circular halos of any radius, parhelia, 120° parhelia, anthelion, subsun, subparhelia, 120° subparhelia, parhelic and subparhelic circles, horizon, elevation circles, azimuth lines; tangent/circumscribed, circumzenithal, circumhorizontal, supralateral, infralateral, Parry and Lowitz arcs; the helic, subhelic and subanthelic arcs, the Wegener and Tricker anthelic arcs and the four Tape arcs (ray paths 1-4, 1-5, 4-1, 5-1 in Parry crystals); plus any custom light path. Paths whose whole set of orientations collapses onto one curve (subhelic, Tricker) are drawn as that curve, up to its exact end points. An arc that cannot form at the current sun elevation is marked.
 - **Video frames**: cut a halo video into stills (every N seconds, over a chosen range) and add them straight to the stitching, or save them to a folder (a .zip download where the browser cannot write folders).
 - Blending: feathered or overwrite. Exposure matching compares brightness only where photos overlap, so the photo with the sun in it is not wrongly darkened.
 - Per-photo brightness, stacking order and an erase/restore brush.
@@ -80,7 +81,9 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 ```
 npm install
 npm run build      # src/ → dist/IceHaloImageStitching.html and docs/index.html
-npm test           # geometry, sun position and halo-arc checks
+npm test           # geometry, sun position and halo-arc checks (incl. no broken arcs)
+npm run bake       # recompute the stored arcs with the engine (several minutes; only after changing the engine or the presets)
+npm run test:baked # stored arcs vs. the engine at random sun elevations
 npm run serve      # optional local preview
 ```
 

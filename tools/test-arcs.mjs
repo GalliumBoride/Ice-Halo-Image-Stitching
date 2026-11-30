@@ -30,6 +30,37 @@ for (const id of Object.keys(ARC_PRESETS)) {
   const sunDist = pts.map(p => Math.acos(Math.max(-1, Math.min(1, dot(p, dirAE(0, 20))))) * R2D);
   console.log(`${id.padEnd(13)} ${String(lines.length).padStart(3)} lines ${String(pts.length).padStart(6)} pts  el ${mn(els).toFixed(1)}…${mx(els).toFixed(1)}  sun-dist ${mn(sunDist).toFixed(2)}…${mx(sunDist).toFixed(1)}  max step ${maxGap.toFixed(2)}°  ${(performance.now() - t0).toFixed(0)} ms`);
 }
+// 不断链: 每条线内相邻两点 ≤ 3°; 每个线头要么接在别的线上 (≤ 0.05°), 要么是真端点 (离别的线 ≥ 0.5°; 自己的线沿线 1° 以内不算)
+const angD = (l, i, m, j) => Math.acos(Math.max(-1, Math.min(1, l[i] * m[j] + l[i + 1] * m[j + 1] + l[i + 2] * m[j + 2]))) * R2D;
+// 点 l[i] 到小段 m[j]–m[j+1] 的距离 (度; 小段很短, 用弦近似)
+const segD = (l, i, m, j) => {
+  const ax = m[j], ay = m[j + 1], az = m[j + 2], dx = m[j + 3] - ax, dy = m[j + 4] - ay, dz = m[j + 5] - az;
+  const t = Math.max(0, Math.min(1, ((l[i] - ax) * dx + (l[i + 1] - ay) * dy + (l[i + 2] - az) * dz) / (dx * dx + dy * dy + dz * dz || 1)));
+  return Math.hypot(l[i] - ax - t * dx, l[i + 1] - ay - t * dy, l[i + 2] - az - t * dz) * R2D;
+};
+for (const h of [5, 24, 45]) for (const id of Object.keys(ARC_PRESETS)) {
+  const lines = traceArcs(ARC_PRESETS[id], h);
+  let step = 0, loose = [];
+  lines.forEach((l, a) => {
+    const nn = l.length / 3;
+    for (let i = 1; i < nn; i++) step = Math.max(step, angD(l, 3 * i - 3, l, 3 * i));
+    for (const e of [0, nn - 1]) {
+      const along = new Float64Array(nn);
+      if (e === 0) for (let i = 1; i < nn; i++) along[i] = along[i - 1] + angD(l, 3 * i - 3, l, 3 * i);
+      else for (let i = nn - 2; i >= 0; i--) along[i] = along[i + 1] + angD(l, 3 * i + 3, l, 3 * i);
+      let best = Infinity;
+      // 到别的线 (折线的每一小段, 不只是顶点) 的距离
+      lines.forEach((m, b) => { for (let j = 0; j < m.length / 3; j++) if (!(a === b && along[j] < 1)) {
+        best = Math.min(best, angD(l, 3 * e, m, 3 * j));
+        if (j + 1 < m.length / 3 && !(a === b && along[j + 1] < 1)) best = Math.min(best, segD(l, 3 * e, m, 3 * j));
+      } });
+      if (best > 0.05 && best < 0.5) loose.push(best.toFixed(2));
+    }
+  });
+  const ok = step <= 3 && !loose.length;
+  if (!ok) bad++;
+  if (!ok || h === 24) console.log(`${ok ? 'ok ' : 'BAD'} continuous ${id} h=${h}: ${lines.length} lines, max step ${step.toFixed(2)}°${loose.length ? ', loose ends ' + loose.join(' ') : ''}`);
+}
 // Parry: 各面对分别落在哪里 (h = 20°)
 for (const spec of ARC_PRESETS.parry) {
   const pts = pointsOf(traceArc(spec, 20)).map(aeOf);

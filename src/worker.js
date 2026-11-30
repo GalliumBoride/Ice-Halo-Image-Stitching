@@ -1,12 +1,13 @@
-// 晕弧 Worker: 主线程发来 { job, sun, n, items: [{ id, preset | specs }] }, 逐条回 { job, id, sun, lines }.
-import { traceArcs, ARC_PRESETS } from './arcs.js';
+// 晕弧 Worker: 主线程发来 { job, sun, n, items: [{ id, part, specs }] }, 逐份回 { job, id, part, sun, lines, ms }.
+import { traceArcs } from './arcs.js';
 
 onmessage = e => {
   const { job, sun, n, items } = e.data;
   for (const it of items) {
     let lines = [];
-    try { lines = traceArcs(it.preset ? ARC_PRESETS[it.preset] : it.specs, sun, n || 1.31); } catch (err) { lines = []; }
-    postMessage({ job, id: it.id, sun, lines }, lines.map(l => l.buffer));
+    const t0 = performance.now();
+    try { lines = traceArcs(it.specs, sun, n || 1.31); } catch (err) { lines = []; }
+    postMessage({ job, id: it.id, part: it.part, sun, lines, ms: performance.now() - t0 }, lines.map(l => l.buffer));
   }
   postMessage({ job, done: true });
 };

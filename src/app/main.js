@@ -8,6 +8,8 @@ import {
   photoMap, aspectOf, viewMap, parhelionDaz, fovFrom35, f35FromFov, smallCircle, almucantar, meridian, aimAt, screenMove,
 } from './geom.js';
 import { Renderer } from './gl.js';
+import { ARC_PRESETS } from '../presets.js';
+import { bakedTable } from '../baked.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
 import { computeGains, luminanceOf } from './gains.js';
 import { describe } from './describe.js';
@@ -16,7 +18,7 @@ import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
 import { createTour } from './tour.js';
 import { createVideoTool } from './video.js';
 
-/* global WORKER_SRC */
+/* global WORKER_SRC, BAKED_INDEX, BAKED_B64 */
 const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour';
 const $ = id => document.getElementById(id);
 
@@ -147,11 +149,21 @@ function guideGeom() {
   guideCache = { key, lines, marks };
   return guideCache;
 }
+/**
+ * 某条辅助线在当前太阳高度下的线 (还没算好 → null).
+ * Worker 用引擎精确算好的优先; 二自由度的预设在那之前先用预烘焙表 (立即有; 0.1° 格点上就是引擎的结果, 两格之间插值).
+ */
+function arcLines(id) {
+  const d = arcData[id];
+  if (d && Math.abs(d.sun - S.sun.alt) < 0.005) return d.lines;
+  return baked && baked.has(id) ? baked.lines(id, S.sun.alt) : null;
+}
+/** 太阳高度正好在烘焙表的格点上 (那里表就是引擎的结果, 不用再算) */
+const onBakedGrid = h => Math.abs(h * 10 - Math.round(h * 10)) < 1e-6;
 function arcLineSets() {
   const out = [];
-  const fresh = d => d && Math.abs(d.sun - S.sun.alt) < 0.005;
-  for (const [id, c] of ARCS) if (S.guides.arcs[id] && fresh(arcData[id])) out.push({ c, lines: arcData[id].lines });
-  S.guides.custom.forEach((cu, i) => { const d = arcData[cu.id]; if (cu.on !== false && fresh(d)) out.push({ c: CUSTOM_COLORS[i % CUSTOM_COLORS.length], lines: d.lines }); });
+  for (const [id, c] of ARCS) { const l = S.guides.arcs[id] && arcLines(id); if (l) out.push({ c, lines: l }); }
+  S.guides.custom.forEach((cu, i) => { const l = cu.on !== false && arcLines(cu.id); if (l) out.push({ c: CUSTOM_COLORS[i % CUSTOM_COLORS.length], lines: l }); });
   return out;
 }
 
@@ -208,31 +220,74 @@ function tracePhotoOutline(g, P, M) {
   g.beginPath(); tracePolyline(g, pts, M, (SW + SH) * 0.3);
 }
 
-// ---------------------------------------------------------------- 晕弧 (Worker)
-let worker = null, arcJob = 0, arcBusy = false, arcTimer = 0;
+// ---------------------------------------------------------------- 晕弧: 预烘焙表 + Worker
+// 二自由度的预设 (切弧、Lowitz…) 用 tools/bake-arcs.mjs 事先以 Light-Point-Trace 的引擎每 0.1° 太阳高度算好, 内联在页面里 (base64),
+// 之后任何太阳高度都是查表 (两帧之间插值), 不用等. 一自由度的预设 (几毫秒) 和自填的光路仍由 Worker 现算.
+// 表坏了 / 格式不对时全部退回 Worker 现算.
+let baked = null;
+try {
+  const raw = atob(BAKED_B64), bin = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bin[i] = raw.charCodeAt(i);
+  baked = bakedTable(BAKED_INDEX, bin);
+} catch (err) { console.warn('baked arcs unavailable, computing live', err); }
+const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
+let pool = [], arcJob = 0, arcBusy = false, arcTimer = 0, refineTimer = 0, arcParts = {};
 const workerURL = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' }));
+const costOf = sp => (sp.mode === 'column' || sp.mode === 'lowitz' ? 100 : 1);
+const SLOW = { subhelic: 3, tricker: 3 };   // 整块取向压成一条线的光路, 一维末端点那步最慢 (浏览器里 2–3 s): 先分、各占一个 Worker
+function newWorker() {
+  const w = new Worker(workerURL);
+  w.busy = false;
+  w.onmessage = e => {
+    const m = e.data;
+    if (m.job !== arcJob) return;
+    if (m.done) { w.busy = false; arcBusy = pool.some(q => q.busy); refresh(); return; }
+    const P = arcParts[m.id];
+    if (!P || P.sun !== m.sun) return;
+    P.got[m.part] = m.lines; P.ms = Math.max(P.ms, m.ms);
+    if (++P.n === P.got.length) { arcData[m.id] = { sun: m.sun, lines: [].concat(...P.got), ms: P.ms }; delete arcParts[m.id]; refresh(); }
+  };
+  return w;
+}
+/** 太阳高度 / 勾选变了: 现算的 60 ms 后开始; 表里有的那些的精确重算等太阳停稳 450 ms 再开始 (拖动时不反复起停 Worker) */
 function requestArcs() {
-  clearTimeout(arcTimer);
-  arcTimer = setTimeout(() => {
-    const sun = S.sun.alt, items = [];
-    for (const [id] of ARCS) if (S.guides.arcs[id] && !(arcData[id] && arcData[id].sun === sun)) items.push({ id, preset: id });
-    for (const cu of S.guides.custom) if (cu.on !== false && !(arcData[cu.id] && arcData[cu.id].sun === sun)) items.push({ id: cu.id, specs: [{ path: cu.path, mode: cu.mode, fixed: cu.mode === 'lowitz' ? 270 : 90, mirror: true }] });
-    if (!items.length) return;
-    if (arcBusy && worker) { worker.terminate(); worker = null; }
-    if (!worker) {
-      worker = new Worker(workerURL);
-      worker.onmessage = e => {
-        const m = e.data;
-        if (m.job !== arcJob) return;
-        if (m.done) { arcBusy = false; refresh(); return; }
-        arcData[m.id] = { sun: m.sun, lines: m.lines };
-        refresh();
-      };
+  clearTimeout(arcTimer); clearTimeout(refineTimer);
+  arcTimer = setTimeout(() => dispatchArcs(false), 60);
+  refineTimer = setTimeout(() => dispatchArcs(true), 450);
+}
+function dispatchArcs(refine) {
+  {
+    const sun = S.sun.alt, want = [];
+    // 表里有的预设: 太阳高度不在 0.1° 格点上时, 后台再用引擎精确算一遍 (算好前先显示表里插值出来的线)
+    for (const [id] of ARCS) {
+      if (!S.guides.arcs[id] || (arcData[id] && arcData[id].sun === sun)) continue;
+      if (baked && baked.has(id) && (onBakedGrid(sun) || !refine)) continue;
+      want.push({ id, specs: ARC_PRESETS[id] });
     }
+    for (const cu of S.guides.custom) if (cu.on !== false && !(arcData[cu.id] && arcData[cu.id].sun === sun))
+      want.push({ id: cu.id, specs: [{ path: cu.path, mode: cu.mode, fixed: cu.mode === 'lowitz' ? 270 : 90, mirror: true }] });
+    if (!want.length) return;
+    // 重的光路 (柱晶 / Lowitz, 二自由度) 一条一份; 一自由度的整条辅助线一份
+    const items = [];
+    arcParts = {};
+    for (const { id, specs } of want) {
+      const heavy = specs.some(sp => costOf(sp) > 1), groups = heavy ? specs.map(sp => [sp]) : [specs];
+      arcParts[id] = { sun, n: 0, got: new Array(groups.length).fill(null), ms: 0 };
+      groups.forEach((g, part) => items.push({ id, part, specs: g, cost: g.reduce((a, sp) => a + costOf(sp), 0) * (SLOW[id] || 1) }));
+    }
+    pool = pool.map(w => { if (w.busy) { w.terminate(); return newWorker(); } return w; });
+    while (pool.length < Math.min(POOL, items.length)) pool.push(newWorker());
+    // 贪心: 由重到轻, 每份给眼下最闲的那个
+    const load = pool.map(() => 0), parts = pool.map(() => []);
+    for (const it of items.sort((a, b) => b.cost - a.cost)) {
+      let k = 0; for (let i = 1; i < pool.length; i++) if (load[i] < load[k]) k = i;
+      load[k] += it.cost; parts[k].push({ id: it.id, part: it.part, specs: it.specs });
+    }
+    const job = ++arcJob;
+    pool.forEach((w, k) => { if (parts[k].length) { w.busy = true; w.postMessage({ job, sun, n: 1.31, items: parts[k] }); } });
     arcBusy = true;
-    worker.postMessage({ job: ++arcJob, sun, n: 1.31, items });
     refresh();
-  }, 120);
+  }
 }
 
 // ---------------------------------------------------------------- 绘制
@@ -959,12 +1014,12 @@ function syncUI() {
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !nPlaced);
   // ① 辅助线
-  const fresh = id => !!(arcData[id] && arcData[id].sun === S.sun.alt);
+  const fresh = id => !!arcLines(id);
   for (const b of chipEls()) {
     const id = b.dataset.id, k = b.dataset.k;
     if (k === 'g') attr(b, 'aria-pressed', String(!!G.on[id]));
     else if (k === 'a') {
-      const on = !!G.arcs[id], none = on && fresh(id) && !arcData[id].lines.length;
+      const on = !!G.arcs[id], none = on && fresh(id) && !arcLines(id).length;
       attr(b, 'aria-pressed', String(on)); cls(b, 'busy', on && !fresh(id)); cls(b, 'none', none);
       attr(b, 'title', none ? t('s1.noArc', { h: S.sun.alt.toFixed(1) }) : t('a.' + id));
     }
@@ -1248,4 +1303,4 @@ refresh();
 if (!R.ok) toast(t('toast.noGL'), 12000);
 else if (FLAGS.has('tour') || (!tourSeen && !FLAGS.has('notour'))) setTimeout(() => tour.open(0), 500);
 // 自动测试 / 调试用的入口 (不是公开接口)
-window.__stitch = { IS_TOUCH, isPhone, S, refresh, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };
+window.__stitch = { IS_TOUCH, isPhone, S, refresh, requestArcs, arcLines, get baked() { return baked; }, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };

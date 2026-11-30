@@ -1,0 +1,1 @@
+{"v":2,"h0":-10,"dh":0.1,"nf":1001,"q":0.01,"tol":0.02,"presets":{"tangent":[0,122606],"supralateral":[122606,28810],"infralateral":[151416,54418],"lowitz":[205834,131210],"wegener":[337044,63003],"subhelic":[400047,73299],"tricker":[473346,105511]},"half":{"tangent":false,"supralateral":false,"infralateral":false,"lowitz":true,"wegener":true,"subhelic":true,"tricker":true}}
