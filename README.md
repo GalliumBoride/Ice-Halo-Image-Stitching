@@ -73,7 +73,7 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 - Export up to 8192 px (PNG or JPEG), optionally with the guide lines drawn in.
 - **The exported description** says in words what projection the panorama uses, where the sun, zenith and horizon are in pixels, how to measure an angle on it, which values to enter in a halo simulator to match it, and how each photo was placed.
 - Save and reopen a project. Alignments are also remembered in the browser: add the same photos again and they snap back into place.
-- English and Chinese.
+- English and Chinese. Chinese opens by default for visitors whose browser is set to Chinese or whose time zone is in China; a language chosen by hand is remembered.
 
 ## Build
 

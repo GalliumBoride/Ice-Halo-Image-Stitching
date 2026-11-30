@@ -10,7 +10,7 @@ export default async function (t) {
   await t.raw('Emulation.setUserAgentOverride', { userAgent: UA, platform: 'Android' });
   await t.raw('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
   await t.raw('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1800);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1800);
   ok('detected as touch + phone', await t.ev(`__stitch.IS_TOUCH && __stitch.isPhone() && document.documentElement.classList.contains('touch')`));
   await t.shot(out('01-empty'));
   await t.ev(`__stitch.addSamples(); 1`); await t.sleep(5000);
@@ -95,7 +95,7 @@ export default async function (t) {
   await t.ev(`document.getElementById('btnCloseHelp').click(); 1`);
 
   // 手机版教程: 从头走到尾
-  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1800);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1800);
   await t.ev(`__stitch.tour.open(0); 1`); await t.sleep(400);
   const seen = [];
   for (let i = 0; i < 45; i++) {

@@ -4,7 +4,7 @@ const TRUTH = [{ az: -31, el: 21.5, roll: 1.8 }, { az: 1.5, el: 24.5, roll: -1.2
 const out = n => `tools/shots/${n}.png`;
 
 export default async function (t) {
-  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
   const X = () => t.ev(`JSON.stringify((() => { const r = document.getElementById('plot').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })())`).then(JSON.parse);
   const cam = () => t.ev(`JSON.stringify((() => { const P = __stitch.S.photos[__stitch.S.cur]; return P ? [P.az, P.el, P.roll, P.fov].map(v => +v.toFixed(3)) : null; })())`);
   console.log('gl ok / float:', await t.ev(`JSON.stringify([__stitch.R.ok, __stitch.R.float, __stitch.R.maxTex])`));
@@ -66,7 +66,7 @@ export default async function (t) {
   await t.ev(`document.getElementById('btnHelp').click(); 1`); await t.sleep(300); await t.shot(out('12-zh-help'));
   // 真实照片: 走文件读取、EXIF、缩图这条路
   if (process.env.REAL_PHOTOS) {
-    await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
+    await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
     await t.files('#fileIn', process.env.REAL_PHOTOS.split(';'));
     await t.sleep(9000);
     console.log('real photos:', await t.ev(`JSON.stringify(__stitch.S.photos.map(p => ({ name: p.name, size: [p.ow, p.oh], work: [p.w, p.h], fov: +p.fov.toFixed(1), src: p.fovSrc, f35: p.f35, sun: p.sunCalc })))`));

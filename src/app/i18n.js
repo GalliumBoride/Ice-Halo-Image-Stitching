@@ -1,4 +1,4 @@
-// 界面语言: 英文 (默认) 与简体中文. 文字都在 locales/*.js, 两份的键完全相同 (tools/check-locales.mjs 检查).
+// 界面语言: 英文与简体中文 (中国用户默认中文, 见 detectLang). 文字都在 locales/*.js, 两份的键完全相同 (tools/check-locales.mjs 检查).
 // t('键', {变量}) 取当前语言. HTML 里带 data-i18n / data-i18n-title / -aria / -ph 的元素由 applyI18n 换字.
 
 import zhCN from './locales/zh-CN.js';
@@ -10,8 +10,22 @@ export const LANGS = [
 ];
 let cur = LANGS[0];
 
-/** 访客自己选过的语言; 否则一律英文 (不看浏览器语言) */
-export function detectLang(saved) { return saved && LANGS.some(l => l.code === saved) ? saved : 'en'; }
+/**
+ * 打开时用哪种语言: 访客自己选过的优先 (记在本机); 否则中国用户默认中文, 其余英文.
+ * 中国用户 = 浏览器的首选语言是中文, 或者时区在中国 (英文界面的浏览器、人在国内也算).
+ */
+export function detectLang(saved) {
+  if (saved && LANGS.some(l => l.code === saved)) return saved;
+  return prefersChinese() ? 'zh-CN' : 'en';
+}
+function prefersChinese() {
+  try {
+    const first = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+    if (/^zh\b/i.test(first)) return true;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    return tz === 'PRC' || /^Asia\/(Shanghai|Chongqing|Chungking|Harbin|Urumqi|Kashgar)$/.test(tz);
+  } catch (e) { return false; }
+}
 export function setLang(code) {
   cur = LANGS.find(l => l.code === code) || LANGS[0];
   document.documentElement.lang = cur.code;

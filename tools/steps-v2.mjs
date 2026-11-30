@@ -6,7 +6,7 @@ let bad = 0;
 const ok = (name, cond, info = '') => { if (!cond) bad++; console.log(`${cond ? 'ok ' : 'BAD'} ${name}${info ? '  ' + info : ''}`); };
 
 export default async function (t) {
-  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
   await t.ev(`__stitch.addSamples(); 1`); await t.sleep(5000);
   const st = () => t.ev(`JSON.stringify((() => { const s = __stitch.S, P = s.photos[s.cur]; return { cur: s.cur, sun: s.sun.alt, locked: s.sun.locked, az: +P.az.toFixed(3), el: +P.el.toFixed(3), roll: +P.roll.toFixed(3), fov: +P.fov.toFixed(3), zoom: +s.zoom.toFixed(3), placed: s.photos.map(p => p.placed) }; })())`).then(JSON.parse);
   const plot = JSON.parse(await t.ev(`JSON.stringify((() => { const r = document.getElementById('plot').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })())`));
@@ -112,7 +112,7 @@ export default async function (t) {
   await t.ev(`__stitch.video.close(); 1`);
 
   // 10) 教程: 从头走到尾, 能做的步骤点「替我做」
-  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', 'en'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
   await t.ev(`__stitch.tour.open(0); 1`); await t.sleep(400);
   await t.shot(out('05-tour-welcome'));
   const seen = [];
