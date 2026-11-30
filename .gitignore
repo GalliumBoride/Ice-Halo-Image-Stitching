@@ -1,0 +1,4 @@
+node_modules/
+*.tmp.mjs
+tools/shots/
+tools/chrome-prof/

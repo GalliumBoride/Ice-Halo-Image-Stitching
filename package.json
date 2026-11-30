@@ -1,0 +1,19 @@
+{
+  "name": "ice-halo-image-stitching",
+  "version": "0.1.0",
+  "description": "Stitch photos of an ice-halo display into one sky panorama, using the halos themselves as the anchor. Single offline HTML file.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/GalliumBoride/Ice-Halo-Image-Stitching.git" },
+  "homepage": "https://galliumboride.github.io/Ice-Halo-Image-Stitching/",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "serve": "node tools/serve.mjs",
+    "test": "node tools/test-math.mjs && node tools/test-arcs.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2"
+  }
+}

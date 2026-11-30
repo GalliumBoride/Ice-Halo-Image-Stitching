@@ -1,0 +1,56 @@
+// 几何核心自检: 各镜头正反变换互逆、相机旋转约定、太阳位置.
+import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel } from '../src/app/geom.js';
+import { sunPosition } from '../src/app/exif.js';
+
+let bad = 0;
+const check = (name, got, want, tol) => {
+  const ok = Math.abs(got - want) <= tol;
+  if (!ok) bad++;
+  console.log(`${ok ? 'ok ' : 'BAD'} ${name}: ${got.toFixed(5)} (expect ${want} ± ${tol})`);
+};
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+for (const lens of Object.keys(LENS)) {
+  const cam = { az: 17, el: 33, roll: -12 }, M = makeMap(lens, cam, 400, 300, lens === 'equirect' ? 300 : 250);
+  let worst = 0, n = 0;
+  for (let i = 0; i < 2000; i++) {
+    const sx = 100 + rnd() * 600, sy = 50 + rnd() * 500, d = unproject(sx, sy, M);
+    if (!d) continue;
+    const p = project(d, M);
+    if (!p) continue;
+    n++; worst = Math.max(worst, Math.hypot(p[0] - sx, p[1] - sy));
+  }
+  check(`round trip ${lens} (${n} pts)`, worst, 0, 1e-9);
+}
+{ // 画面中心 = 相机指向; 画面正上方 = 高度更大 (roll = 0)
+  const cam = { az: 40, el: 25, roll: 0 }, M = makeMap('linear', cam, 0, 0, 500);
+  const c = aeOf(unproject(0, 0, M)), up = aeOf(unproject(0, -50, M)), right = aeOf(unproject(50, 0, M));
+  check('centre azimuth', c[0], 40, 1e-9);
+  check('centre elevation', c[1], 25, 1e-9);
+  check('up on screen is higher', up[1] > c[1] ? 1 : 0, 1, 0);
+  check('right on screen is larger azimuth', right[0] > c[0] ? 1 : 0, 1, 0);
+  const M2 = makeMap('linear', { az: 0, el: 0, roll: 10 }, 0, 0, 100), p = project(dirAE(10, 0), M2);
+  check('roll +10: scene turns clockwise (point right of centre moves down)', Math.atan2(p[1], p[0]) * 180 / Math.PI, 10, 1e-6);
+}
+check('parhelion at horizon', parhelionDaz(0), 21.8393, 1e-3);
+check('35 mm to long-edge FOV, 3:2', fovFrom35(24, 1.5), 2 * Math.atan(36 / 48) * 180 / Math.PI, 0.05);
+check('FOV and 35 mm are inverse', f35FromFov(fovFrom35(28, 4 / 3), 4 / 3), 28, 1e-9);
+{ // aimAt: 把太阳放到指定像素
+  const P = { lens: 'linear', fov: 63.4, w: 4000, h: 3000, az: 0, el: 24, roll: 3 };
+  const truth = { ...P, az: -30, el: 21 }, px = photoPixel(dirAE(0, 24), truth);
+  aimAt(P, dirAE(0, 24), px[0], px[1], c => photoMap({ ...P, ...c }));
+  check('aimAt recovers azimuth', P.az, -30, 1e-6);
+  check('aimAt recovers elevation', P.el, 21, 1e-6);
+}
+{ // 太阳位置
+  const a = sunPosition(Date.UTC(2026, 2, 20, 12, 7, 30), 0, 0);
+  check('equinox noon at (0, 0): elevation near 90', a.elevation, 90, 0.6);
+  const b = sunPosition(Date.UTC(2026, 5, 21, 12, 2, 0), 60, 0);
+  check('summer solstice noon at 60N: 90 - 60 + 23.44', b.elevation, 53.44, 0.1);
+  const c = sunPosition(Date.UTC(2026, 11, 21, 12, 0, 0), 60, 0);
+  check('winter solstice noon at 60N: 6.56 + refraction', c.elevation, 6.56 + 0.13, 0.08);
+  check('noon azimuth is south', c.azimuth, 180, 1.5);
+}
+console.log(bad ? `\n${bad} FAILED` : '\nall math checks passed');
+process.exit(bad ? 1 : 0);

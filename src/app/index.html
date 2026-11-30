@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ice Halo Image Stitching</title>
+<meta name="description" content="Stitch photos of an ice-halo display into one sky panorama, using the halos themselves as the anchor. Runs offline in the browser; photos never leave your computer.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='none' stroke='%23d9961c' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4.5' fill='%23d9961c'/%3E%3C/svg%3E">
+<style>/*__CSS__*/</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- ================= 顶栏 ================= -->
+  <header class="bar">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+        <rect x="3.5" y="9" width="15" height="11.5" rx="1.6" class="lg-frame"/>
+        <rect x="13.5" y="11.5" width="15" height="11.5" rx="1.6" class="lg-frame"/>
+        <circle cx="16" cy="16" r="9.2" class="lg-ring"/>
+        <circle cx="16" cy="16" r="2.6" class="lg-sun"/>
+      </svg>
+      <div class="brand-text">
+        <strong data-i18n="app.title">Ice Halo Image Stitching</strong>
+        <span data-i18n="app.tagline">Sky panoramas anchored on the halos</span>
+      </div>
+    </div>
+    <div class="grow"></div>
+    <div class="status" id="status"><i></i><span id="statusText" data-i18n="status.ready">Ready</span></div>
+    <label class="lang">
+      <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.8 10h14.4M10 2.8c2.2 2.1 3.2 4.4 3.2 7.2s-1 5.1-3.2 7.2c-2.2-2.1-3.2-4.4-3.2-7.2s1-5.1 3.2-7.2z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+      <select id="selLang" data-i18n-aria="lang.aria" aria-label="Interface language"></select>
+    </label>
+    <button class="btn ghost" id="btnHelp">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.9 8a2.2 2.2 0 114 1.2c-.6.8-1.8 1.1-1.8 2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10" cy="14" r=".95" fill="currentColor"/></svg>
+      <span class="hide-sm" data-i18n="bar.help">How it works</span>
+    </button>
+    <button class="btn ghost" id="btnOpen" data-i18n-title="bar.openTitle">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 15.5V5.2a1 1 0 011-1h3.6l1.6 1.9H16a1 1 0 011 1v8.4a1 1 0 01-1 1H4a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      <span class="hide-sm" data-i18n="bar.open">Open project</span>
+    </button>
+    <button class="btn ghost" id="btnSave" data-i18n-title="bar.saveTitle">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M4 3.5h9.3L16.5 6.7V16a.5.5 0 01-.5.5H4a.5.5 0 01-.5-.5V4a.5.5 0 01.5-.5z M6.5 3.5v4h6v-4 M6.5 16.5v-5h7v5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      <span class="hide-sm" data-i18n="bar.save">Save project</span>
+    </button>
+    <button class="btn primary" id="btnExportTop">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 12.5V3.5M6.5 6.8L10 3.4l3.5 3.4M4 11.5v4a1 1 0 001 1h10a1 1 0 001-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span data-i18n="bar.export">Export</span>
+    </button>
+  </header>
+
+  <!-- ================= 左: 步骤 ================= -->
+  <aside class="panel setup" id="setup">
+
+    <section class="step open" id="step1">
+      <button class="step-head" type="button" aria-expanded="true">
+        <span class="step-num">1</span><h2 data-i18n="s1.title">Guide lines</h2><span class="step-sum" id="sum1"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <div class="field">
+          <label for="radii" data-i18n="s1.radii">Circular halos</label>
+          <input type="text" id="radii" class="mono" value="22, 46" data-i18n-title="s1.radiiTitle" spellcheck="false" autocomplete="off">
+          <span class="unit">°</span>
+        </div>
+        <div class="chips" id="guideChips"></div>
+        <div class="subhead"><span data-i18n="s1.arcs">Halo arcs</span></div>
+        <div class="chips" id="arcChips"></div>
+        <div class="chips" id="customList"></div>
+        <details class="more" id="moreGuides">
+          <summary><span data-i18n="s1.more">More guide lines</span><span class="more-count" id="moreCount"></span></summary>
+          <div class="more-body">
+            <div class="chips" id="guideChips2"></div>
+            <div class="field" id="rowAlt" hidden>
+              <label for="altVals" data-i18n="s1.altVals">Elevations</label>
+              <input type="text" id="altVals" class="mono" value="10, 20, 30, 45, 60" spellcheck="false" autocomplete="off"><span class="unit">°</span>
+            </div>
+            <div class="field" id="rowAz" hidden>
+              <label for="azVals" data-i18n="s1.azVals">Azimuths</label>
+              <input type="text" id="azVals" class="mono" value="-90, -45, 45, 90, 180" spellcheck="false" autocomplete="off"><span class="unit">°</span>
+            </div>
+            <div class="chips" id="arcChips2"></div>
+            <div class="field custom">
+              <label for="cPath" data-i18n="s1.custom">Custom light path</label>
+              <input type="text" id="cPath" class="mono" data-i18n-ph="s1.customPh" data-i18n-title="s1.customTitle" spellcheck="false" autocomplete="off">
+              <select id="cMode"></select>
+              <button class="btn small" id="cAdd" data-i18n="s1.add">Add</button>
+            </div>
+            <p class="note" data-i18n="s1.arcsNote">Computed exactly for the current sun elevation by the light-point engine.</p>
+            <div class="field">
+              <label for="lineW" data-i18n="s1.width">Line width</label>
+              <input type="range" id="lineW" min="0.6" max="4" step="0.1" value="1.6"><output id="lineWOut">1.6</output>
+            </div>
+            <div class="field">
+              <label for="lineOp" data-i18n="s1.opacity">Opacity</label>
+              <input type="range" id="lineOp" min="0.2" max="1" step="0.05" value="1"><output id="lineOpOut">100%</output>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section class="step open" id="step2">
+      <button class="step-head" type="button" aria-expanded="true">
+        <span class="step-num">2</span><h2 data-i18n="s2.title">Sun elevation</h2><span class="step-sum" id="sum2"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <div class="field">
+          <svg class="sun-ic" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" fill="none"/></svg>
+          <input type="range" id="sunR" min="-5" max="75" step="0.1" value="20">
+          <span class="numbox"><input type="number" id="sunN" min="-10" max="90" step="0.1" value="20.0"><i>°</i></span>
+          <button class="btn small lock" id="btnLock" aria-pressed="false">
+            <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path class="shackle" d="M7 9V6.5a3 3 0 016 0V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <span id="lockText" data-i18n="s2.lock">Lock</span>
+          </button>
+        </div>
+        <p class="note" id="lockNote" data-i18n="s2.noteFree">Tune it while aligning the first photo. It locks when that photo is placed.</p>
+        <div class="callout" id="sunExif" hidden><span id="sunExifText"></span><button class="btn small" id="sunExifUse" data-i18n="s2.use">Use</button></div>
+        <div class="callout warn" id="unlockWarn" hidden>
+          <span data-i18n="s2.unlockWarn"></span>
+          <div class="row"><button class="btn small" id="unlockYes" data-i18n="s2.unlockYes">Unlock anyway</button><button class="link" id="unlockNo" data-i18n="s2.cancel">Cancel</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="step open" id="step3">
+      <button class="step-head" type="button" aria-expanded="true">
+        <span class="step-num">3</span><h2 data-i18n="s3.title">Align photos</h2><span class="step-sum" id="sum3"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <div id="noPhoto">
+          <p class="note" data-i18n="s3.empty">Add the photos of one halo display. They can point in different directions and overlap.</p>
+          <div class="row"><button class="btn" id="btnAdd3" data-i18n="empty.add">Choose photos</button><button class="link" id="btnSample3" data-i18n="empty.sample">Try with sample photos</button></div>
+        </div>
+        <div id="phPanel" hidden>
+          <div class="ph-head">
+            <b id="phName"></b><span class="pill" id="phState"></span>
+            <span class="grow"></span>
+            <button class="icon-btn small" id="btnPrev" aria-label="Previous photo"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <span class="count" id="phCount"></span>
+            <button class="icon-btn small" id="btnNext" aria-label="Next photo"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          </div>
+          <div class="field">
+            <label for="phLens" data-i18n="s3.lens">Lens</label>
+            <select id="phLens" class="wide"></select>
+          </div>
+          <div class="field">
+            <label for="phFov" data-i18n="s3.fov">Field of view</label>
+            <span class="numbox"><input type="number" id="phFov" step="0.1" min="5" max="360"><i data-i18n="s3.fovUnit">° long edge</i></span>
+          </div>
+          <p class="note tight" id="phFovNote"></p>
+          <div class="pose">
+            <label data-i18n-title="s3.azTitle"><span data-i18n="s3.az">Azimuth</span><span class="numbox"><input type="number" id="phAz" step="0.1"><i>°</i></span></label>
+            <label data-i18n-title="s3.elTitle"><span data-i18n="s3.el">Elevation</span><span class="numbox"><input type="number" id="phEl" step="0.1"><i>°</i></span></label>
+            <label data-i18n-title="s3.rollTitle"><span data-i18n="s3.roll">Rotation</span><span class="numbox"><input type="number" id="phRoll" step="0.1"><i>°</i></span></label>
+          </div>
+          <div class="row between">
+            <button class="link" id="btnResetPose" data-i18n="s3.reset" data-i18n-title="s3.resetTitle">Reset</button>
+            <button class="link danger" id="btnRemove" data-i18n="s3.remove">Remove photo</button>
+          </div>
+          <div class="field">
+            <label for="phOp" data-i18n="s3.photoOpacity">Photo opacity</label>
+            <input type="range" id="phOp" min="0.15" max="1" step="0.05" value="1">
+          </div>
+          <label class="switch" data-i18n-title="s3.enhanceTitle"><input type="checkbox" id="swEnh"><span class="sw"></span><span data-i18n="s3.enhance">Boost contrast</span></label>
+          <label class="switch" data-i18n-title="s3.showPlacedTitle"><input type="checkbox" id="swPlaced" checked><span class="sw"></span><span data-i18n="s3.showPlaced">Show placed photos</span></label>
+          <p class="note" id="alignNote"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="step" id="step4">
+      <button class="step-head" type="button" aria-expanded="false">
+        <span class="step-num">4</span><h2 data-i18n="s4.title">Panorama view</h2><span class="step-sum" id="sum4"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <div class="field">
+          <label data-i18n="s4.presets">Presets</label>
+          <div class="btn-row">
+            <button class="btn small" data-preset="zenith" data-i18n="p.zenith">Zenith fisheye</button>
+            <button class="btn small" data-preset="sun" data-i18n="p.sun">Sun centred</button>
+            <button class="btn small" data-preset="wide" data-i18n="p.wide">Wide</button>
+            <button class="btn small" data-preset="equi" data-i18n="p.equi">Whole sky</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="vLens" data-i18n="s3.lens">Lens</label>
+          <select id="vLens" class="wide"></select>
+        </div>
+        <div class="field">
+          <label for="vFov" data-i18n="s3.fov">Field of view</label>
+          <span class="numbox"><input type="number" id="vFov" step="1" min="10" max="360"><i data-i18n="s4.fovUnit">° across</i></span>
+        </div>
+        <div class="pose">
+          <label data-i18n-title="s3.azTitle"><span data-i18n="s3.az">Azimuth</span><span class="numbox"><input type="number" id="vAz" step="1"><i>°</i></span></label>
+          <label data-i18n-title="s3.elTitle"><span data-i18n="s3.el">Elevation</span><span class="numbox"><input type="number" id="vEl" step="1"><i>°</i></span></label>
+          <label data-i18n-title="s3.rollTitle"><span data-i18n="s3.roll">Rotation</span><span class="numbox"><input type="number" id="vRoll" step="1"><i>°</i></span></label>
+        </div>
+        <div class="field">
+          <label data-i18n="s4.frame">Frame</label>
+          <div class="seg mini" id="aspSeg"><button data-v="1:1">1:1</button><button data-v="4:3">4:3</button><button data-v="3:2">3:2</button><button data-v="16:9">16:9</button><button data-v="2:1">2:1</button></div>
+        </div>
+
+        <div class="subhead"><span data-i18n="s4.selected">Selected photo</span><b id="selName"></b></div>
+        <p class="note" id="selNone" data-i18n="s4.selNone">Click a placed photo in the strip below.</p>
+        <div id="selPanel" hidden>
+          <div class="field">
+            <label for="selEv" data-i18n="s4.ev">Brightness</label>
+            <input type="range" id="selEv" min="-2" max="2" step="0.05" value="0"><output id="selEvOut" class="wide">0.00 EV</output>
+          </div>
+          <div class="field">
+            <label data-i18n="s4.tool">Tool</label>
+            <div class="seg mini" id="toolSeg"><button data-v="move" data-i18n="t.move">Move view</button><button data-v="erase" data-i18n="t.erase">Erase</button><button data-v="restore" data-i18n="t.restore">Restore</button></div>
+          </div>
+          <div class="field" id="rowBrush">
+            <label for="brush" data-i18n="s4.brush">Brush</label>
+            <input type="range" id="brush" min="8" max="200" step="1" value="48"><output id="brushOut">48 px</output>
+          </div>
+          <label class="switch"><input type="checkbox" id="swVisible" checked><span class="sw"></span><span data-i18n="s4.visible">Include in panorama</span></label>
+          <div class="row wrap" data-i18n-title="s4.orderTitle">
+            <button class="btn small" id="btnBack" data-i18n="s4.back">Send back</button>
+            <button class="btn small" id="btnFront" data-i18n="s4.front">Bring forward</button>
+            <span class="grow"></span>
+            <button class="link" id="btnClearMask" data-i18n="s4.clearMask">Undo all erasing</button>
+          </div>
+          <button class="link" id="btnRealign" data-i18n="s4.realign">Adjust alignment</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="step" id="step5">
+      <button class="step-head" type="button" aria-expanded="false">
+        <span class="step-num">5</span><h2 data-i18n="s5.title">Export</h2><span class="step-sum" id="sum5"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <div class="field">
+          <label data-i18n="s5.blend">Blending</label>
+          <div class="seg mini" id="blendSeg"><button data-v="feather" data-i18n="b.feather">Feather</button><button data-v="over" data-i18n="b.over">Overwrite</button></div>
+        </div>
+        <div class="field" id="rowFeather">
+          <label for="feather" data-i18n="s5.feather">Feather width</label>
+          <input type="range" id="feather" min="5" max="100" step="1" value="30"><output id="featherOut">30%</output>
+        </div>
+        <label class="switch" data-i18n-title="s5.exposureTitle"><input type="checkbox" id="swExposure" checked><span class="sw"></span><span data-i18n="s5.exposure">Match exposure</span></label>
+        <label class="switch"><input type="checkbox" id="swLines"><span class="sw"></span><span data-i18n="s5.lines">Draw guide lines on the image</span></label>
+        <div class="field">
+          <label for="outSize" data-i18n="s5.size">Long edge</label>
+          <select id="outSize"><option>2048</option><option selected>4096</option><option>6144</option><option>8192</option></select>
+          <span class="unit" id="outDims"></span>
+        </div>
+        <div class="field">
+          <label data-i18n="s5.format">Format</label>
+          <div class="seg mini" id="fmtSeg"><button data-v="png">PNG</button><button data-v="jpeg">JPEG</button></div>
+          <span class="numbox" id="rowQuality" hidden data-i18n-title="s5.quality"><input type="number" id="quality" min="50" max="100" step="1" value="95"><i>%</i></span>
+        </div>
+        <button class="btn primary big" id="btnExport" data-i18n="s5.go">Export panorama</button>
+        <p class="note" id="exportNote" data-i18n="s5.note">The dashed frame on the picture is what gets exported.</p>
+      </div>
+    </section>
+  </aside>
+
+  <!-- ================= 右: 画面 ================= -->
+  <main class="stage" id="stage">
+    <div class="plot" id="plot">
+      <canvas id="gl"></canvas>
+      <canvas id="ov"></canvas>
+      <div class="progress" id="progress"></div>
+
+      <div class="ov ov-tl">
+        <div class="seg dark" id="modeSeg" role="tablist"><button data-v="align" data-i18n="stage.align">Align photo</button><button data-v="pano" data-i18n="stage.pano">Panorama</button></div>
+      </div>
+      <div class="ov ov-tr">
+        <button class="chip dark" id="btnFit" data-i18n-title="stage.fitTitle">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span data-i18n="stage.fit">Fit</span>
+        </button>
+        <button class="chip dark" id="btnGuides" aria-pressed="true" data-i18n-title="stage.guidesTitle">
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>
+          <span data-i18n="stage.guides">Guides</span>
+        </button>
+      </div>
+      <div class="ov ov-bl"><div class="hints dark" id="hints"></div></div>
+      <div class="ov ov-act" id="actions" hidden>
+        <button class="chip dark" id="btnPickSun" data-i18n-title="s3.pickSunTitle">
+          <svg class="sun-ic sm" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" fill="none"/></svg>
+          <span id="pickSunText" data-i18n="s3.pickSun">Click the sun</span>
+        </button>
+        <button class="btn primary act" id="btnPlace"><span data-i18n="s3.place">Place on the sky</span><kbd>Enter</kbd></button>
+        <button class="chip dark" id="btnUnplace" hidden><span data-i18n="s3.unplace">Adjust this photo again</span></button>
+      </div>
+      <div class="ov ov-br"><div class="readout dark" id="readout"></div></div>
+
+      <div class="empty" id="empty">
+        <div class="empty-card">
+          <svg viewBox="0 0 64 64" width="56" height="56" aria-hidden="true"><circle cx="32" cy="34" r="19" fill="none" stroke="currentColor" stroke-width="1.6" opacity=".5"/><circle cx="32" cy="34" r="4.2" fill="var(--sun)"/><circle cx="13" cy="34" r="2" fill="currentColor" opacity=".6"/><circle cx="51" cy="34" r="2" fill="currentColor" opacity=".6"/><path d="M6 34h52" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3" opacity=".4"/></svg>
+          <h3 data-i18n="empty.title">Drop halo photos here</h3>
+          <p data-i18n="empty.body">Several photos of the same display, taken in any directions. They never leave your computer.</p>
+          <div class="row center">
+            <button class="btn primary" id="btnAddE" data-i18n="empty.add">Choose photos</button>
+            <button class="btn on-dark" id="btnSampleE" data-i18n="empty.sample">Try with sample photos</button>
+          </div>
+        </div>
+      </div>
+      <div class="toast" id="toast" role="status" hidden></div>
+    </div>
+    <div class="film" id="film"></div>
+  </main>
+</div>
+
+<!-- ================= 导出结果 ================= -->
+<div class="modal" id="dlgExport" hidden>
+  <div class="dlg wide" role="dialog" aria-modal="true" aria-labelledby="expTitle">
+    <header><h3 id="expTitle" data-i18n="exp.title">Exported panorama</h3><span class="aside" id="expMeta"></span><button class="icon-btn" id="btnCloseExp" data-i18n-aria="exp.close"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></header>
+    <div class="exp-grid">
+      <div class="exp-left">
+        <div class="exp-img"><img id="expImg" alt=""><div class="exp-busy" id="expBusy"><span data-i18n="exp.rendering">Rendering…</span><b id="expPct"></b></div></div>
+        <button class="btn primary big" id="btnSaveImg" data-i18n="exp.saveImg">Save image</button>
+        <dl class="facts" id="expFacts"></dl>
+      </div>
+      <div class="exp-right">
+        <div class="exp-head"><h4 data-i18n="exp.textTitle">What the lens parameters mean</h4><span class="grow"></span><button class="btn small" id="btnCopyTxt" data-i18n="exp.copy">Copy</button><button class="btn small" id="btnSaveTxt" data-i18n="exp.saveTxt">Save description</button></div>
+        <p class="note" data-i18n="exp.textNote"></p>
+        <pre id="expText" tabindex="0"></pre>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 使用说明 ================= -->
+<div class="modal" id="dlgHelp" hidden>
+  <div class="dlg" role="dialog" aria-modal="true" aria-labelledby="helpTitle">
+    <header><h3 id="helpTitle" data-i18n="help.title">How it works</h3><span class="grow"></span><button class="icon-btn" id="btnCloseHelp" data-i18n-aria="help.close"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></header>
+    <div class="help-body">
+      <p class="lead" data-i18n="help.idea"></p>
+      <h4 data-i18n="help.steps">Steps</h4>
+      <ol>
+        <li data-i18n="help.s1"></li><li data-i18n="help.s2"></li><li data-i18n="help.s3"></li><li data-i18n="help.s4"></li><li data-i18n="help.s5"></li>
+      </ol>
+      <h4 data-i18n="help.keys">While aligning</h4>
+      <dl class="keys">
+        <dt><kbd data-i18n="help.k1"></kbd></dt><dd data-i18n="help.k1d"></dd>
+        <dt><kbd data-i18n="help.k2"></kbd></dt><dd data-i18n="help.k2d"></dd>
+        <dt><kbd data-i18n="help.k3"></kbd></dt><dd data-i18n="help.k3d"></dd>
+        <dt><kbd data-i18n="help.k4"></kbd></dt><dd data-i18n="help.k4d"></dd>
+        <dt><kbd data-i18n="help.k5"></kbd></dt><dd data-i18n="help.k5d"></dd>
+        <dt><kbd data-i18n="help.k6"></kbd></dt><dd data-i18n="help.k6d"></dd>
+        <dt><kbd data-i18n="help.k7"></kbd></dt><dd data-i18n="help.k7d"></dd>
+        <dt><kbd data-i18n="help.k8"></kbd></dt><dd data-i18n="help.k8d"></dd>
+        <dt><kbd data-i18n="help.k9"></kbd></dt><dd data-i18n="help.k9d"></dd>
+        <dt><kbd data-i18n="help.k10"></kbd></dt><dd data-i18n="help.k10d"></dd>
+        <dt><kbd data-i18n="help.k11"></kbd></dt><dd data-i18n="help.k11d"></dd>
+      </dl>
+      <h4 data-i18n="help.why">Why the photo cannot be dragged</h4>
+      <p data-i18n="help.whyBody"></p>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="fileIn" accept="image/*" multiple hidden>
+<input type="file" id="fileProject" accept=".json,application/json" hidden>
+<script>/*__JS__*/</script>
+</body>
+</html>
