@@ -40,6 +40,21 @@ A **Tutorial** (top bar) walks through all of this with three sample photos; it 
 
 Dragging moves in one of two ways (switch at the top right of the picture): **Sky** changes only azimuth and elevation, so the horizon never tilts; **Screen** turns about the picture's own axes and keeps the grabbed point exactly under the pointer.
 
+### On a phone or tablet
+
+Touch screens are detected automatically, and the buttons, hints, help and tutorial switch to touch wording.
+
+| Touch | |
+|---|---|
+| One finger | move the guide lines; before the sun elevation is locked, up and down changes the sun elevation |
+| Two fingers | move the guide lines freely |
+| Pinch | scale the guide lines (changes the field of view) |
+| Twist | rotate the guide lines |
+| Guides / Zoom switch | with Zoom, one finger pans and a pinch zooms in on the photo; nothing changes |
+| Panorama | one finger turns the view, two fingers move it, pinch changes the field of view, twist rotates |
+
+On a phone the align buttons sit in a bar under the picture, and Video frames, Open / Save project and the language are in the ⋯ menu. Add `#touch` or `#mouse` to the address to force either set of wording.
+
 ## What makes it exact
 
 - **A photo is a camera.** Each photo is described by a lens model, a field of view and a direction (azimuth from the sun, elevation, rotation). While you align, the view *is* that camera, so the photo is shown undistorted and nothing is approximated.
@@ -69,7 +84,7 @@ npm test           # geometry, sun position and halo-arc checks
 npm run serve      # optional local preview
 ```
 
-`tools/steps-flow.mjs` and `tools/steps-v2.mjs` drive the built page in headless Chrome (`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`): the whole workflow with three synthetic photos whose true cameras are known, every drag and wheel gesture, video frames and the full tutorial. Add `#fresh,notour` to the page address to start without the saved state or the tutorial.
+`tools/steps-flow.mjs`, `tools/steps-v2.mjs` and `tools/steps-phone.mjs` (390 × 844 with real touch events) drive the built page in headless Chrome (`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`): the whole workflow with three synthetic photos whose true cameras are known, every drag and wheel gesture, video frames and the full tutorial. Add `#fresh,notour` to the page address to start without the saved state or the tutorial.
 
 ## Notes
 

@@ -62,7 +62,8 @@ function steps(api) {
       wait: () => { const P = sampleAt(0); return !!P && (P.placed || Math.abs(P.roll - truthOf(P).roll) < 0.5); },
       doIt: () => alignTruth(0, false) },
     { id: 'check', target: () => $('plot') },
-    { id: 'move', target: () => $('moveSeg') },
+    { id: 'touchmode', touch: true, target: () => $('touchSeg'), enter: () => focus(0) },
+    { id: 'move', target: () => (api.isPhone() ? $('moveSeg2') : $('moveSeg')), enter: () => { if (api.isPhone()) api.setOpen('step3', true); } },
     { id: 'place', target: () => $('btnPlace'),
       enter: () => focus(0),
       wait: () => { const P = sampleAt(0); return !!P && P.placed; },
@@ -85,10 +86,10 @@ function steps(api) {
       enter: () => { if (S.mode !== 'pano') api.setMode('pano'); api.setOpen('step5', true); $('btnExport').scrollIntoView({ block: 'nearest' }); },
       wait: () => !!api.exported() && !$('dlgExport').hidden, doIt: () => api.doExport() },
     { id: 'describe', target: () => ($('dlgExport').hidden ? null : $('expText')) },
-    { id: 'project', target: () => $('btnSave'), enter: () => api.closeDialogs() },
-    { id: 'video', target: () => $('btnVideo') },
+    { id: 'project', target: () => (api.isPhone() ? $('btnMore') : $('btnSave')), enter: () => api.closeDialogs() },
+    { id: 'video', target: () => (api.isPhone() ? $('btnMore') : $('btnVideo')) },
     { id: 'limits', target: () => null, last: true },
-  ];
+  ].filter(st => !st.touch || api.isTouch);
 }
 
 export function createTour(api) {
@@ -104,6 +105,12 @@ export function createTour(api) {
     card = root.querySelector('.tour-card');
     document.addEventListener('keydown', e => { if (idx >= 0 && e.key === 'Escape') close(); });
   }
+  const bodyKey = id => {
+    const base = `tour.${id}.b`;
+    if (api.isPhone() && api.has(base + 'P')) return base + 'P';
+    if (api.isTouch && api.has(base + 'T')) return base + 'T';
+    return base;
+  };
   const btn = (cls, label, fn) => {
     const b = document.createElement('button');
     b.className = 'btn ' + cls; b.textContent = label;
@@ -124,8 +131,8 @@ export function createTour(api) {
       meta.append(track);
       card.append(meta);
     }
-    const h = document.createElement('h4'); h.textContent = t(`tour.${st.id}.t`);
-    const p = document.createElement('div'); p.className = 'tour-body'; p.innerHTML = t(`tour.${st.id}.b`);
+    const h = document.createElement('h4'); h.textContent = t(api.isTouch && api.has(`tour.${st.id}.tT`) ? `tour.${st.id}.tT` : `tour.${st.id}.t`);
+    const p = document.createElement('div'); p.className = 'tour-body'; p.innerHTML = t(bodyKey(st.id));
     card.append(h, p);
     if (st.wait) {
       const ok = document.createElement('div');
@@ -156,6 +163,7 @@ export function createTour(api) {
     const key = [r ? r.left : -1, r ? r.top : -1, r ? r.width : 0, r ? r.height : 0, vw, vh].map(Math.round).join(',');
     if (!force && key === lastRect) return;
     lastRect = key;
+    if (vw <= 760) { placePhone(r, vw, vh); return; }
     card.style.width = cw + 'px';
     const ch = card.offsetHeight;
     if (!r) {
@@ -183,6 +191,20 @@ export function createTour(api) {
     card.style.top = Math.round(y) + 'px';
   }
 
+  function placePhone(r, vw, vh) {
+    card.style.width = (vw - 16) + 'px';
+    card.style.left = '8px';
+    const ch = card.offsetHeight;
+    if (!r) { spot.style.cssText = `left:${vw / 2}px;top:${vh / 2}px;width:0;height:0`; card.style.top = Math.round(Math.max(8, (vh - ch) / 2)) + 'px'; return; }
+    const L = Math.max(2, r.left - 4), T = Math.max(2, r.top - 4), W = Math.min(vw - 2, r.right + 4) - L, H = Math.min(vh - 2, r.bottom + 4) - T;
+    spot.style.cssText = `left:${L}px;top:${T}px;width:${W}px;height:${H}px`;
+    let y;
+    if (T + H + 8 + ch <= vh - 8) y = T + H + 8;                 // 目标下面放得下
+    else if (T - 8 - ch >= 8) y = T - 8 - ch;                    // 上面放得下
+    else y = vh - ch - 8;                                        // 都放不下 (目标很大): 贴着屏幕底边
+    card.style.top = Math.round(Math.max(8, y)) + 'px';
+  }
+
   function tick() {
     raf = requestAnimationFrame(tick);
     if (idx < 0) return;
@@ -202,7 +224,10 @@ export function createTour(api) {
     armed = !(st.wait && st.wait());                                                  // 进来时就已经做到: 只打勾, 不自动往下跳
     if (!armed) doneAt = performance.now();
     const el = st.target();
-    if (el && el.scrollIntoView && el.closest('.panel')) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    if (el && el.scrollIntoView) {
+      if (api.isPhone()) { if (!el.closest('.bar, .modal')) el.scrollIntoView({ block: el.id === 'plot' ? 'start' : 'center', behavior: 'smooth' }); }
+      else if (el.closest('.panel')) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
     render();
   }
 

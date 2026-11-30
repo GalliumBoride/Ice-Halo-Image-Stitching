@@ -18,6 +18,7 @@ export function setLang(code) {
   return cur.code;
 }
 export const lang = () => cur.code;
+export const has = key => cur.dict.ui[key] !== undefined || en.ui[key] !== undefined;
 
 export function t(key, vars) {
   let s = cur.dict.ui[key];

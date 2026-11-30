@@ -382,3 +382,73 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .tour-btns .tour-skip:hover { color: var(--ink); text-decoration: underline; }
 @media (max-width: 900px) { .vid-grid { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-card { transition: none; } }
+
+/* ============================================================ 触屏 / 手机 */
+.touch-only, .phone-only { display: none !important; }
+html.touch .touch-only { display: revert !important; }
+html.touch .seg.touch-only { display: inline-flex !important; }
+html.touch dl.touch-only { display: grid !important; }
+.stage-bar:empty { display: none; }
+.touch-hint { margin: 0; font-size: 12px; color: var(--ink-3); line-height: 1.6; flex-wrap: wrap; gap: 2px 12px; }
+html.touch p.touch-hint { display: none !important; }
+.touch-hint span { white-space: nowrap; }
+.touch-hint kbd { font: 600 11.5px var(--font); color: var(--ink); margin-right: 5px; }
+html.touch .chip, html.touch .seg.dark button, html.touch .btn { touch-action: manipulation; }
+.more-wrap { position: relative; }
+.menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 70; min-width: 190px; padding: 6px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; }
+.menu button { height: 40px; padding: 0 12px; border: 0; border-radius: 8px; background: none; text-align: left; font-size: 14px; color: var(--ink); }
+.menu button:hover, .menu button:focus-visible { background: var(--sunk); }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+.menu-langs { display: flex; gap: 4px; }
+.menu-langs button { flex: 1; text-align: center; }
+
+@media (max-width: 760px) {
+  .phone-only { display: revert !important; }
+  html.touch p.touch-hint { display: flex !important; }
+  html.touch p.touch-hint:empty { display: none !important; }
+  .field.phone-only { display: flex !important; }
+  .bar-extra { display: none !important; }
+  .bar { gap: 2px; padding-left: max(10px, env(safe-area-inset-left, 0px)); padding-right: max(8px, env(safe-area-inset-right, 0px)); }
+  .brand { gap: 8px; min-width: 0; flex: 1 1 auto; }
+  .brand-text strong { font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
+  .bar .grow { display: none; }
+  .bar .btn.ghost { width: 38px; padding: 0; }
+  .bar .btn.primary { width: 40px; padding: 0; }
+  .bar .btn.primary span { display: none; }
+  .stage { padding: 8px max(8px, env(safe-area-inset-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px)); gap: 8px; }
+  .plot { height: min(60svh, calc(100svh - 250px)); min-height: 300px; border-radius: 12px; }
+  .ov-tl { top: 8px; left: 8px; }
+  .ov-tr { top: 8px; right: 8px; gap: 6px; }
+  .ov-tr #moveSeg, .ov-br { display: none !important; }
+  .ov-tr .chip span { display: none; }
+  .ov-tr .chip { width: 38px; height: 38px; padding: 0; justify-content: center; }
+  .seg.dark button { height: 32px; padding: 0 12px; }
+  /* 对齐时的按钮挪到画面下方的工具条 (main.js 移动 #actions) */
+  .stage-bar { display: flex; }
+  .stage-bar .ov-act { position: static; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+  .stage-bar .ov-act[hidden] { display: none !important; }
+  .stage-bar .ov-act .seg.dark, .stage-bar .ov-act .chip.dark, .stage-bar .ov-act .placed-badge { background: var(--stage); border-color: var(--stage); backdrop-filter: none; }
+  .stage-bar .ov-act .btn.act { margin-left: auto; height: 40px; }
+  .stage-bar .ov-act .btn.act kbd { display: none; }
+  .stage-bar .ov-act .chip { height: 40px; width: 40px; padding: 0; justify-content: center; }
+  .stage-bar .ov-act .chip span, .stage-bar .ov-act .placed-badge span { display: none; }
+  .stage-bar .ov-act .chip .sun-ic.sm { width: 20px; height: 20px; }
+  .stage-bar .ov-act .placed-badge { height: 40px; width: 40px; padding: 0; justify-content: center; }
+  .stage-bar .ov-act .seg.dark button { height: 34px; padding: 0 11px; }
+  .stage-bar .ov-act #btnPickSun[aria-pressed="true"] { width: auto; padding: 0 12px; }
+  .stage-bar .ov-act #btnPickSun[aria-pressed="true"] span { display: inline; }
+  .toast { top: 52px; max-width: calc(100% - 16px); font-size: 12.5px; }
+  .fcard, .fadd { width: 96px; height: 66px; }
+  .setup { padding-left: max(14px, env(safe-area-inset-left, 0px)); padding-right: max(14px, env(safe-area-inset-right, 0px)); }
+  .step-head { padding: 16px 0; }
+  .field > label { width: 84px; }
+  .gchip { height: 36px; }
+  .modal { padding: 0; align-items: end; }
+  .dlg, .dlg.wide { width: 100%; max-height: 94svh; border-radius: 16px 16px 0 0; }
+  .exp-grid, .vid-grid { padding: 14px; gap: 14px; }
+  #expText { max-height: 40svh; }
+  .empty-card { padding: 24px 18px; }
+  .tour-card { max-height: 52svh; padding: 14px 14px 10px; }
+  .tour-body { font-size: 13.5px; }
+  .tour-btns .btn { height: 36px; }
+}

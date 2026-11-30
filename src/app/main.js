@@ -11,7 +11,7 @@ import { Renderer } from './gl.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
 import { computeGains, luminanceOf } from './gains.js';
 import { describe } from './describe.js';
-import { t, tMap, setLang, detectLang, applyI18n, LANGS, lang } from './i18n.js';
+import { t, tMap, setLang, detectLang, applyI18n, LANGS, lang, has } from './i18n.js';
 import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
 import { createTour } from './tour.js';
 import { createVideoTool } from './video.js';
@@ -19,6 +19,29 @@ import { createVideoTool } from './video.js';
 /* global WORKER_SRC */
 const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour';
 const $ = id => document.getElementById(id);
+
+// ---------------------------------------------------------------- 触屏与手机
+// 触屏设备: 主要的指点是手指 (或手机 / 平板的浏览器标识). 网址 #touch / #mouse 可以强制.
+// 手势照样按每次触摸的 pointerType 处理, 这里只决定界面上的说法 (点 / 双指…) 和「辅助线 / 放大」开关.
+const HASH = new Set(location.hash.slice(1).split(/[,&+]/).filter(Boolean));
+const IS_TOUCH = HASH.has('touch') ? true : HASH.has('mouse') ? false
+  : matchMedia('(pointer: coarse)').matches || (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches) || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+document.documentElement.classList.toggle('touch', IS_TOUCH);
+const phoneMQ = matchMedia('(max-width: 760px)');
+const isPhone = () => phoneMQ.matches;
+/** 触屏版的说法: 有「键名 + T」就用它 */
+const tx = (key, vars) => (IS_TOUCH && has(key + 'T') ? t(key + 'T', vars) : t(key, vars));
+/** 换语言后的整页文字; 触屏时把有触屏版的静态文字换掉 */
+function applyTexts() {
+  applyI18n();
+  if (!IS_TOUCH) return;
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    const k = el.dataset.i18n;
+    if (!has(k + 'T')) continue;
+    const s = t(k + 'T');
+    if (s.includes('<')) el.innerHTML = s; else el.textContent = s;
+  }
+}
 
 // ---------------------------------------------------------------- 辅助线目录
 const GUIDES = [   // [id, 颜色, 图例样式, 常用 (否则收在「更多」里)]
@@ -47,7 +70,7 @@ const S = {
   view: { lens: 'equalarea', fov: 180, az: 0, el: 90, roll: 0 },
   zoom: 1, panX: 0, panY: 0,
   aids: { opacity: 1, enhance: false, showPlaced: true, peek: false },
-  tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky',
+  tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky', touchTarget: 'guides',
   exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, lines: false, fmt: 'png', quality: 95 },
 };
 let remembered = {};                    // 照片标识 → 上次的相机 (自动保存 / 项目文件), 再次添加同一张照片时套用
@@ -84,7 +107,7 @@ const fmtSigned = (v, n = 1) => (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(n);
 
 // ---------------------------------------------------------------- 画面映射
 function alignMapFor(P, cam = P) {
-  const m = 34, fit = Math.min((SW - 2 * m) / P.w, (SH - 2 * m) / P.h), s = Math.max(1e-4, fit * S.zoom);
+  const m = isPhone() ? 10 : 34, fit = Math.min((SW - 2 * m) / P.w, (SH - 2 * m) / P.h), s = Math.max(1e-4, fit * S.zoom);
   const cx = SW / 2 + S.panX, cy = SH / 2 + S.panY;
   const M = makeMap(P.lens, cam, cx, cy, photoK(P) * s);
   M.rect = [cx - P.w * s / 2, cy - P.h * s / 2, P.w * s, P.h * s];
@@ -583,6 +606,7 @@ function rollBy(cam, a, b, M) {
 }
 /** 当前按着的键 → 要做的事 */
 function actionOf(buttons, e) {
+  if (S.mode === 'align' && e.pointerType === 'touch' && S.touchTarget === 'view') return buttons ? 'pan' : null;
   if (S.mode === 'align') {
     if ((buttons & 4) || ((buttons & 1) && S.space)) return 'pan';
     if ((buttons & 3) === 3) return 'move';
@@ -604,13 +628,11 @@ glCanvas.addEventListener('pointerdown', e => {
   glCanvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, p);
   heldButtons = e.buttons || (e.pointerType === 'touch' ? 1 : 0);
-  if (pointers.size === 2) {                         // 双指: 捏合 = 放大 (对齐) / 视场 (全景), 扭转 = 旋转
-    const [a, b] = [...pointers.values()];
-    pinch = { d: Math.hypot(b[0] - a[0], b[1] - a[1]), ang: Math.atan2(b[1] - a[1], b[0] - a[0]) };
-    drag = null; return;
+  if (pointers.size >= 2) {                          // 第二根手指: 进入双指手势
+    pinch = pinchOf(); drag = null; return;
   }
   if (S.mode === 'align' && S.pickSun && e.button === 0) {
-    if (editable()) { aimAt(P, dirAE(0, S.sun.alt), p[0], p[1], cam => alignMapFor(P, cam)); touchCam(P); toast(t('toast.sunPicked'), 6000); save(); }
+    if (editable()) { aimAt(P, dirAE(0, S.sun.alt), p[0], p[1], cam => alignMapFor(P, cam)); touchCam(P); toast(tx('toast.sunPicked'), 6000); save(); }
     S.pickSun = false; refresh(); return;
   }
   const act = actionOf(heldButtons, e);
@@ -623,17 +645,12 @@ glCanvas.addEventListener('pointermove', e => {
   const p = localXY(e);
   if (e.pointerType !== 'touch') mouse = p;
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, p);
-  if (pinch && pointers.size === 2) {
-    const [a, b] = [...pointers.values()], d = Math.hypot(b[0] - a[0], b[1] - a[1]), ang = Math.atan2(b[1] - a[1], b[0] - a[0]), cam = camNow();
-    const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    if (S.mode === 'align') zoomAt(mid, d / Math.max(1, pinch.d)); else scaleFov(cam, Math.max(1, pinch.d) / Math.max(1, d));
-    if ((S.mode === 'pano' || !cam.placed) && cam.lens !== 'equirect') { cam.roll = wrap180(cam.roll + wrap180((ang - pinch.ang) * R2D)); touchCam(cam); }
-    pinch = { d, ang }; refresh(); return;
-  }
+  if (pinch && pointers.size >= 2) { twoFinger(pinchOf()); return; }
   if (e.pointerType !== 'touch') heldButtons = e.buttons;     // 鼠标按下第二个键不会再来 pointerdown, 只看 buttons
   if (!drag) { readout(p); if (S.pickSun || (S.mode === 'pano' && S.tool !== 'move')) refresh(); return; }
   const act = actionOf(heldButtons || (e.pointerType === 'touch' ? 1 : 0), e), cam = camNow(), a = drag.last;
   if (!act) { drag = null; save(); refresh(); return; }
+  if (drag.quiet) { drag.last = p; return; }
   if (act !== 'pan' && act !== 'paint' && S.mode === 'align' && cur().placed) {
     if (!drag.blocked) { editable(); drag.blocked = true; }
   } else if (act === 'move') { moveBy(cam, a, p); touchCam(cam); }
@@ -646,9 +663,33 @@ glCanvas.addEventListener('pointermove', e => {
 });
 function endPointer(e) {
   pointers.delete(e.pointerId);
-  if (pointers.size < 2) pinch = null;
-  heldButtons = e.pointerType === 'touch' ? 0 : (e.buttons || 0);
+  if (pinch && pointers.size < 2) {                  // 双指松开一根: 剩下那根不再算单指拖动, 直到也松开
+    pinch = null; save();
+    if (pointers.size === 1) { drag = { last: [...pointers.values()][0], blocked: true, quiet: true }; return; }
+  }
+  heldButtons = e.pointerType === 'touch' ? (pointers.size ? 1 : 0) : (e.buttons || 0);
   if (drag && !heldButtons) { drag = null; save(); requestArcs(); refresh(); }
+}
+/** 前两根手指: 中点、距离、角度 */
+function pinchOf() {
+  const [a, b] = [...pointers.values()];
+  return { mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], d: Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1])), ang: Math.atan2(b[1] - a[1], b[0] - a[0]) };
+}
+/** 双指: 对齐 (辅助线) 与全景 = 中点移动 + 捏合改视场 + 扭转旋转; 对齐 (放大) = 捏合放大 + 中点平移 */
+function twoFinger(g) {
+  const p = pinch, cam = camNow(), k = g.d / p.d, dAng = wrap180((g.ang - p.ang) * R2D);
+  if (S.mode === 'align' && S.touchTarget === 'view') {
+    zoomAt(p.mid, k); S.panX += g.mid[0] - p.mid[0]; S.panY += g.mid[1] - p.mid[1];
+  } else if (S.mode === 'align' && cur().placed) {
+    if (!p.blocked) editable();
+    g.blocked = true;
+  } else {
+    moveBy(cam, p.mid, g.mid);
+    scaleFov(cam, 1 / k);
+    if (cam.lens !== 'equirect') cam.roll = wrap180(cam.roll + dAng);
+    touchCam(cam);
+  }
+  pinch = g; refresh();
 }
 glCanvas.addEventListener('pointerup', endPointer);
 glCanvas.addEventListener('pointercancel', endPointer);
@@ -892,6 +933,15 @@ function renderFilm() {
 function hintHTML() {
   const P = cur(), K = (k, d) => `<span><kbd>${t(k)}</kbd>${t(d)}</span>`;
   if (!P) return '';
+  if (IS_TOUCH) {
+    if (S.mode === 'align') {
+      if (S.touchTarget === 'view') return K('k.f1', 'hint.pan') + K('k.pinch', 'hint.zoom');
+      if (P.placed) return `<span>${t('hint.fixedT')}</span>`;
+      return (S.sun.locked ? K('k.f1', 'hint.move') : K('k.f1', 'hint.moveSun')) + K('k.f2', 'hint.move') + K('k.pinch', 'hint.fov') + K('k.twist', 'hint.roll');
+    }
+    if (S.tool !== 'move') return K('k.f1', S.tool === 'erase' ? 'hint.erase' : 'hint.restore') + K('k.f2', 'hint.dragView') + K('k.pinch', 'hint.viewFov');
+    return K('k.f1', 'hint.dragView') + K('k.pinch', 'hint.viewFov') + K('k.twist', 'hint.roll');
+  }
   if (S.mode === 'align') {
     if (P.placed) return K('k.wheel', 'hint.zoom') + K('k.space', 'hint.pan');
     return (S.sun.locked ? K('k.drag', 'hint.move') : K('k.drag', 'hint.moveSun')) + K('k.lrdrag', 'hint.move') + K('k.rdrag', 'hint.roll')
@@ -954,13 +1004,13 @@ function syncUI() {
     const mm = P.lens === 'linear' ? Math.round(f35FromFov(P.fov, Math.max(P.w, P.h) / Math.min(P.w, P.h))) : null;
     txt($('phFovNote'), mm ? t(P.fovSrc === 'exif' ? 's3.fovExif' : P.fovSrc === 'guess' ? 's3.fovGuess' : 's3.fovSet', { mm }) : '');
     val($('phOp'), S.aids.opacity); chk($('swEnh'), S.aids.enhance); chk($('swPlaced'), S.aids.showPlaced);
-    txt($('alignNote'), t(P.placed ? 's3.notePlaced' : 's3.noteFree'));
+    txt($('alignNote'), tx(P.placed ? 's3.notePlaced' : 's3.noteFree'));
   }
   // 画面右下角: 对齐时的两个主要动作
   hid($('actions'), !(P && align));
   if (P && align) {
     hid($('btnPickSun'), P.placed); hid($('btnPlace'), P.placed); hid($('btnUnplace'), !P.placed); hid($('placedBadge'), !P.placed);
-    attr($('btnPickSun'), 'aria-pressed', String(S.pickSun)); txt($('pickSunText'), t(S.pickSun ? 's3.pickSunOn' : 's3.pickSun'));
+    attr($('btnPickSun'), 'aria-pressed', String(S.pickSun));
   }
   hid($('btnUnplace2'), !(P && P.placed));
   for (const b of $('moveSeg').children) cls(b, 'on', b.dataset.v === S.moveMode);
@@ -1001,7 +1051,11 @@ function syncUI() {
   hid($('empty'), n > 0);
   hid($('btnFit'), !(align && P && (S.zoom !== 1 || S.panX || S.panY)));
   hid($('btnGuides'), !n); attr($('btnGuides'), 'aria-pressed', String(G.show));
-  html($('hints'), hintHTML());
+  const hints = hintHTML();
+  html($('hints'), hints); if (IS_TOUCH) html($('touchHint'), hints);
+  for (const b of $('touchSeg').children) cls(b, 'on', b.dataset.v === S.touchTarget);
+  for (const b of $('moveSeg2').children) cls(b, 'on', b.dataset.v === S.moveMode);
+  txt($('pickSunText'), tx(S.pickSun ? 's3.pickSunOn' : 's3.pickSun'));
   cls(plot, 'cross', !!P && align && S.pickSun);
   cls(plot, 'brush', !!P && !align && S.tool !== 'move');
   cls(plot, 'grabbing', !!drag && drag.kind !== 'paint');
@@ -1017,7 +1071,7 @@ function bind() {
   $('selLang').addEventListener('change', e => {
     setLang(e.target.value);
     try { localStorage.setItem(STORE_LANG, e.target.value); } catch (err) { /* 忽略 */ }
-    applyI18n(); buildChips(); if (tour) tour.relocalize(); refresh();
+    applyTexts(); buildChips(); if (tour) tour.relocalize(); refresh();
   });
   // 步骤折叠
   for (const id of ['step1', 'step2', 'step3', 'step4', 'step5'])
@@ -1075,7 +1129,7 @@ function bind() {
   num('phAz', v => { const P = cur(); if (P.placed) return; P.az = wrap180(v); touchCam(P); });
   num('phEl', v => { const P = cur(); if (P.placed) return; P.el = clamp(v, -90, 90); touchCam(P); });
   num('phRoll', v => { const P = cur(); if (P.placed) return; P.roll = wrap180(v); touchCam(P); });
-  $('btnPickSun').addEventListener('click', () => { if (!editable()) return; S.pickSun = !S.pickSun; if (S.pickSun) toast(t('toast.clickSun')); refresh(); });
+  $('btnPickSun').addEventListener('click', () => { if (!editable()) return; S.pickSun = !S.pickSun; if (S.pickSun) toast(tx('toast.clickSun')); refresh(); });
   $('btnResetPose').addEventListener('click', () => { const P = cur(); if (!P || P.placed) return; P.az = 0; P.el = S.sun.alt; P.roll = 0; S.zoom = 1; S.panX = S.panY = 0; save(); refresh(); });
   $('phOp').addEventListener('input', e => { S.aids.opacity = +e.target.value; refresh(); });
   $('swEnh').addEventListener('change', e => { S.aids.enhance = e.target.checked; save(); refresh(); });
@@ -1116,6 +1170,22 @@ function bind() {
   // 画面
   seg('modeSeg', v => setMode(v));
   seg('moveSeg', v => { S.moveMode = v; });
+  seg('moveSeg2', v => { S.moveMode = v; });
+  seg('touchSeg', v => { S.touchTarget = v; if (v === 'guides') { S.zoom = 1; S.panX = S.panY = 0; } });
+  const menu = $('moreMenu'), openMenu = on => { menu.hidden = !on; $('btnMore').setAttribute('aria-expanded', on); };
+  $('btnMore').addEventListener('click', e => { e.stopPropagation(); openMenu(menu.hidden); });
+  menu.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    openMenu(false);
+    if (b.dataset.go) $(b.dataset.go).click();
+    if (b.dataset.lang) { $('selLang').value = b.dataset.lang; $('selLang').dispatchEvent(new Event('change')); }
+  });
+  document.addEventListener('pointerdown', e => { if (!menu.hidden && !e.target.closest('.more-wrap')) openMenu(false); });
+  $('menuLangs').innerHTML = LANGS.map(l => `<button role="menuitem" data-lang="${l.code}">${l.label}</button>`).join('');
+  const placeActions = () => { const a = $('actions'), home = isPhone() ? $('stageBar') : plot; if (a.parentElement !== home) home.appendChild(a); refresh(); };
+  phoneMQ.addEventListener('change', placeActions);
+  placeActions();
   $('btnFit').addEventListener('click', () => { S.zoom = 1; S.panX = S.panY = 0; refresh(); });
   $('btnGuides').addEventListener('click', () => { S.guides.show = !S.guides.show; refresh(); });
   let dragDepth = 0;
@@ -1156,10 +1226,10 @@ function bind() {
 let savedLang = null, tourSeen = false;
 try { savedLang = localStorage.getItem(STORE_LANG); tourSeen = localStorage.getItem(STORE_TOUR) === '1'; } catch (e) { /* 忽略 */ }
 setLang(detectLang(savedLang));
-// 网址开关: #fresh 不读上次的存档; #tour 打开教程; #notour 不自动弹教程 (可以组合, 如 #fresh,notour)
-const FLAGS = new Set(location.hash.slice(1).split(/[,&+]/).filter(Boolean));
+// 网址开关: #fresh 不读上次的存档; #tour 打开教程; #notour 不自动弹教程; #touch / #mouse 强制触屏或鼠标说法 (可以组合, 如 #fresh,notour)
+const FLAGS = HASH;
 if (!FLAGS.has('fresh')) restore();
-applyI18n();
+applyTexts();
 try { R = new Renderer(glCanvas); } catch (e) { R = { ok: false }; console.error(e); }
 if (R.ok) {
   R.onLost = () => setStatus(t('status.gpuLost'));
@@ -1168,7 +1238,7 @@ if (R.ok) {
 const video = createVideoTool({ t, addFiles, toast, download });
 const tour = createTour({
   S, t, cur, addSamples, place, setMode, setOpen, preset, doExport, refresh, setSun, requestArcs, closeDialogs,
-  selectPhoto, exported: () => exported,
+  selectPhoto, exported: () => exported, isTouch: IS_TOUCH, isPhone, has,
   markSeen: () => { try { localStorage.setItem(STORE_TOUR, '1'); } catch (e) { /* 忽略 */ } },
 });
 bind();
@@ -1178,4 +1248,4 @@ refresh();
 if (!R.ok) toast(t('toast.noGL'), 12000);
 else if (FLAGS.has('tour') || (!tourSeen && !FLAGS.has('notour'))) setTimeout(() => tour.open(0), 500);
 // 自动测试 / 调试用的入口 (不是公开接口)
-window.__stitch = { S, refresh, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };
+window.__stitch = { IS_TOUCH, isPhone, S, refresh, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };

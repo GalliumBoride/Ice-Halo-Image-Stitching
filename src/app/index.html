@@ -27,7 +27,7 @@
     </div>
     <div class="grow"></div>
     <div class="status" id="status"><i></i><span id="statusText" data-i18n="status.ready">Ready</span></div>
-    <label class="lang">
+    <label class="lang bar-extra">
       <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.8 10h14.4M10 2.8c2.2 2.1 3.2 4.4 3.2 7.2s-1 5.1-3.2 7.2c-2.2-2.1-3.2-4.4-3.2-7.2s1-5.1 3.2-7.2z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
       <select id="selLang" data-i18n-aria="lang.aria" aria-label="Interface language"></select>
     </label>
@@ -39,18 +39,30 @@
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.9 8a2.2 2.2 0 114 1.2c-.6.8-1.8 1.1-1.8 2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10" cy="14" r=".95" fill="currentColor"/></svg>
       <span class="hide-sm" data-i18n="bar.help">How it works</span>
     </button>
-    <button class="btn ghost" id="btnVideo" data-i18n-title="bar.videoTitle">
+    <button class="btn ghost bar-extra" id="btnVideo" data-i18n-title="bar.videoTitle">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="2.8" y="4.5" width="14.4" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 4.5v11M14 4.5v11M2.8 8h3.2M2.8 12h3.2M14 8h3.2M14 12h3.2" stroke="currentColor" stroke-width="1.3"/></svg>
       <span class="hide-sm" data-i18n="bar.video">Video frames</span>
     </button>
-    <button class="btn ghost" id="btnOpen" data-i18n-title="bar.openTitle">
+    <button class="btn ghost bar-extra" id="btnOpen" data-i18n-title="bar.openTitle">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 15.5V5.2a1 1 0 011-1h3.6l1.6 1.9H16a1 1 0 011 1v8.4a1 1 0 01-1 1H4a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
       <span class="hide-sm" data-i18n="bar.open">Open project</span>
     </button>
-    <button class="btn ghost" id="btnSave" data-i18n-title="bar.saveTitle">
+    <button class="btn ghost bar-extra" id="btnSave" data-i18n-title="bar.saveTitle">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M4 3.5h9.3L16.5 6.7V16a.5.5 0 01-.5.5H4a.5.5 0 01-.5-.5V4a.5.5 0 01.5-.5z M6.5 3.5v4h6v-4 M6.5 16.5v-5h7v5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
       <span class="hide-sm" data-i18n="bar.save">Save project</span>
     </button>
+    <div class="more-wrap phone-only">
+      <button class="btn ghost" id="btnMore" aria-haspopup="true" aria-expanded="false" data-i18n-aria="bar.more">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><circle cx="4.5" cy="10" r="1.6" fill="currentColor"/><circle cx="10" cy="10" r="1.6" fill="currentColor"/><circle cx="15.5" cy="10" r="1.6" fill="currentColor"/></svg>
+      </button>
+      <div class="menu" id="moreMenu" role="menu" hidden>
+        <button role="menuitem" data-go="btnVideo" data-i18n="bar.video">Video frames</button>
+        <button role="menuitem" data-go="btnOpen" data-i18n="bar.open">Open project</button>
+        <button role="menuitem" data-go="btnSave" data-i18n="bar.save">Save project</button>
+        <div class="menu-sep"></div>
+        <div class="menu-langs" id="menuLangs"></div>
+      </div>
+    </div>
     <button class="btn primary" id="btnExportTop">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M10 12.5V3.5M6.5 6.8L10 3.4l3.5 3.4M4 11.5v4a1 1 0 001 1h10a1 1 0 001-1v-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <span data-i18n="bar.export">Export</span>
@@ -171,6 +183,10 @@
           </div>
           <label class="switch" data-i18n-title="s3.enhanceTitle"><input type="checkbox" id="swEnh"><span class="sw"></span><span data-i18n="s3.enhance">Boost contrast</span></label>
           <label class="switch" data-i18n-title="s3.showPlacedTitle"><input type="checkbox" id="swPlaced" checked><span class="sw"></span><span data-i18n="s3.showPlaced">Show placed photos</span></label>
+          <div class="field phone-only">
+            <label data-i18n="stage.move">Move</label>
+            <div class="seg mini" id="moveSeg2"><button data-v="sky" data-i18n="stage.moveSky">Sky</button><button data-v="screen" data-i18n="stage.moveScreen">Screen</button></div>
+          </div>
           <p class="note" id="alignNote"></p>
         </div>
       </div>
@@ -289,6 +305,7 @@
       </div>
       <div class="ov ov-bl"><div class="hints dark" id="hints"></div></div>
       <div class="ov ov-act" id="actions" hidden>
+        <div class="seg dark mini touch-only" id="touchSeg" data-i18n-title="stage.touchTitle"><button data-v="guides" data-i18n="stage.touchGuides">Guides</button><button data-v="view" data-i18n="stage.touchView">Zoom</button></div>
         <button class="chip dark" id="btnPickSun" data-i18n-title="s3.pickSunTitle">
           <svg class="sun-ic sm" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.4"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7" fill="none"/></svg>
           <span id="pickSunText" data-i18n="s3.pickSun">Click the sun</span>
@@ -315,6 +332,8 @@
       </div>
       <div class="toast" id="toast" role="status" hidden></div>
     </div>
+    <div class="stage-bar" id="stageBar"></div>
+    <p class="touch-hint touch-only" id="touchHint"></p>
     <div class="film" id="film"></div>
   </main>
 </div>
@@ -348,6 +367,15 @@
       <ol>
         <li data-i18n="help.s1"></li><li data-i18n="help.s2"></li><li data-i18n="help.s3"></li><li data-i18n="help.s4"></li><li data-i18n="help.s5"></li>
       </ol>
+      <h4 class="touch-only" data-i18n="help.touch">On a touch screen</h4>
+      <dl class="keys touch-only">
+        <dt><kbd data-i18n="help.t1"></kbd></dt><dd data-i18n="help.t1d"></dd>
+        <dt><kbd data-i18n="help.t2"></kbd></dt><dd data-i18n="help.t2d"></dd>
+        <dt><kbd data-i18n="help.t3"></kbd></dt><dd data-i18n="help.t3d"></dd>
+        <dt><kbd data-i18n="help.t4"></kbd></dt><dd data-i18n="help.t4d"></dd>
+        <dt><kbd data-i18n="help.t5"></kbd></dt><dd data-i18n="help.t5d"></dd>
+        <dt><kbd data-i18n="help.t6"></kbd></dt><dd data-i18n="help.t6d"></dd>
+      </dl>
       <h4 data-i18n="help.keys">While aligning</h4>
       <dl class="keys">
         <dt><kbd data-i18n="help.k1"></kbd></dt><dd data-i18n="help.k1d"></dd>
