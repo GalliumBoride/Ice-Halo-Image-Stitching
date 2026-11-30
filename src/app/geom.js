@@ -149,6 +149,33 @@ export function meridian(az, e0 = 0, e1 = 90, n = 180) {
   return out;
 }
 
+/** 由相机的右 / 上 / 前三个向量求方位、仰角、旋转 (basis 的反函数). 正对天顶或天底时保留原来的方位 */
+export function camFromBasis(cam, r, u, f) {
+  const el = Math.asin(clamp(f[2], -1, 1)) * R2D;
+  const az = Math.hypot(f[0], f[1]) > 1e-9 ? Math.atan2(-f[1], f[0]) * R2D : cam.az;
+  const a = az * D2R, r0 = [-Math.sin(a), -Math.cos(a), 0], u0 = cross(r0, dirAE(az, el));
+  cam.az = wrap180(az); cam.el = el; cam.roll = Math.atan2(dot(r, u0), dot(r, r0)) * R2D;
+  return cam;
+}
+
+/**
+ * 「屏幕」方式移动: 把相机绕自身转, 让画面点 a 处的天空落到画面点 b 上 (最短的那一转, 旋转跟着变).
+ * M 是相机当前的映射. 等距柱状没有「屏幕」可言, 退回天球方式.
+ */
+export function screenMove(cam, a, b, M, mapOf) {
+  if (M.lens === 'equirect') { const d = unproject(a[0], a[1], M); return d ? aimAt(cam, d, b[0], b[1], mapOf) : false; }
+  const da = unproject(a[0], a[1], M), db = unproject(b[0], b[1], M);
+  if (!da || !db) return false;
+  const B = M.B, toCam = d => [dot(d, B.r), dot(d, B.u), dot(d, B.f)];
+  const c0 = toCam(da), c1 = toCam(db), k = cross(c1, c0), s = Math.hypot(k[0], k[1], k[2]), c = clamp(dot(c1, c0), -1, 1);
+  if (s < 1e-12) return true;
+  const n = [k[0] / s, k[1] / s, k[2] / s], th = Math.atan2(s, c), ct = Math.cos(th), st = Math.sin(th);
+  const rot = v => { const kv = cross(n, v), kd = dot(n, v) * (1 - ct); return [v[0] * ct + kv[0] * st + n[0] * kd, v[1] * ct + kv[1] * st + n[1] * kd, v[2] * ct + kv[2] * st + n[2] * kd]; };
+  const W = v => [B.r[0] * v[0] + B.u[0] * v[1] + B.f[0] * v[2], B.r[1] * v[0] + B.u[1] * v[1] + B.f[1] * v[2], B.r[2] * v[0] + B.u[2] * v[1] + B.f[2] * v[2]];
+  camFromBasis(cam, W(rot([1, 0, 0])), W(rot([0, 1, 0])), W(rot([0, 0, 1])));
+  return true;
+}
+
 /**
  * 把视图相机挪一下, 让天空方向 d 落到画面点 (sx, sy) 上 (只改方位和仰角, 不改旋转).
  * 用于「抓住辅助线拖动」和「点出太阳位置」. mapOf(cam) 给出相机对应的映射.

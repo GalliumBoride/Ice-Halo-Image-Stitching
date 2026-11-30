@@ -53,6 +53,36 @@ function trace1D(P, M, N = 7200) {
   return lines.filter(l => l.length >= 6);
 }
 
+/**
+ * 退化的二自由度光路: 天空方向只随第一个角 (c 轴方位) 变, 第二个角 (自转) 只决定成不成立.
+ * 对每个方位找一个成立的自转角, 连续成立的方位连成一条线, 两头二分到成立边界. 天上相邻点隔得远时加密.
+ */
+function collapsedCurve(P, M, N = 2880, nW = 720) {
+  const { om, fx } = M, c = newC3(P), h = TAU / N;
+  const okSw = sc => { for (let j = 0; j < nW; j++) { const sw = (j + 0.371) * TAU / nW; if (valid3(chain3(sc, sw, om, fx, P, c), 1e-7)) return sw; } return null; };
+  const dirAt = (sc, sw) => { chain3(sc, sw, om, fx, P, c); const n = Math.hypot(c.Dx, c.Dy, c.Dz) || 1; return [c.Dx / n, c.Dy / n, c.Dz / n]; };
+  const edge = (a, b) => { for (let i = 0; i < 30; i++) { const m = 0.5 * (a + b); if (okSw(m) !== null) a = m; else b = m; } return a; };
+  const lines = [];
+  let cur = null, first = null, prev = null;
+  const push = (line, sc) => { const sw = okSw(sc); if (sw === null) return; const d = dirAt(sc, sw); line.push(d[0], d[1], d[2]); };
+  for (let i = 0; i <= N; i++) {
+    const sc = i * h, sw = okSw(sc);
+    if (sw !== null) {
+      if (!cur) { cur = []; if (i > 0) push(cur, edge(sc, sc - h)); else first = cur; }
+      const d = dirAt(sc, sw);
+      if (prev && Math.acos(clamp1(prev[0] * d[0] + prev[1] * d[1] + prev[2] * d[2])) > 0.01)       // 隔得远: 中间补 8 个点
+        for (let k = 1; k < 8; k++) push(cur, sc - h + h * k / 8);
+      cur.push(d[0], d[1], d[2]); prev = d;
+    } else if (cur) {
+      push(cur, edge(sc - h, sc));
+      lines.push(cur); cur = null; prev = null;
+    }
+  }
+  if (cur) { if (first && first !== cur && lines[0] === first) lines[0] = cur.concat(first.slice(3)); else lines.push(cur); }
+  return lines.filter(l => l.length >= 6);
+}
+const clamp1 = x => (x > 1 ? 1 : x < -1 ? -1 : x);
+
 /** 二自由度: 取向平面 (两个角都是周期) 上 J = 0 的等值线 → 天空 */
 function caustic2D(P, M, N = 540) {
   const { om, fx } = M, h = TAU / N, off = 0.1371 * h, c = newC3(P);
@@ -64,6 +94,14 @@ function caustic2D(P, M, N = 540) {
       if (valid3(chain3(sc, sw, om, fx, P, c), 0.03)) { V[k] = 1; anyValid = true; J[k] = jana3(sc, sw, om, fx, P); } else J[k] = NaN;
     }
   if (!anyValid) return [];
+  // 退化光路 (同 Light-Point-Trace 的 collapse.js): 成立的姿态处 |J| 的中位数 < 1e-9 → 整块被压成天上一条线 (下日弧、Tricker 弧…),
+  // J = 0 只是舍入噪声. 改走一维: 沿第一个角取样, 只要第二个角有一处成立就取那里的天空方向.
+  {
+    const js = [];
+    for (let k = 0; k < J.length && js.length < 4000; k += 7) if (V[k] && J[k] === J[k]) js.push(Math.abs(J[k]));
+    js.sort((a, b) => a - b);
+    if (js.length >= 20 && js[js.length >> 1] < 1e-9) return collapsedCurve(P, M);
+  }
   const Jat = (sc, sw) => jana3(sc, sw, om, fx, P);
   // 交点: 每条网格边上至多一个, 沿边二分. 边编号: 横边 H(is, iw) = iw·N + is, 竖边 = N² + iw·N + is
   const pts = [], edgeIdx = new Map();
@@ -175,7 +213,7 @@ function caustic2D(P, M, N = 540) {
 export function traceArc(spec, sun, n = 1.31) {
   const faces = Array.isArray(spec.path) ? spec.path : parsePath(spec.path);
   if (!faces) return [];
-  setSun(sun); setIndex(n); LP.partial = false; LP.zenHalf = false;
+  setSun(sun); setIndex(n); LP.partial = !!spec.partial; LP.zenHalf = false;
   const P = new PathCtx(faces), M = modeOf(spec.mode, spec.fixed);
   let lines = M.dof === 1 ? trace1D(P, M) : caustic2D(P, M);
   if (spec.mirror) lines = lines.concat(lines.map(l => { const m = l.slice(); for (let i = 1; i < m.length; i += 3) m[i] = -m[i]; return m; }));
@@ -192,7 +230,15 @@ export function traceArcs(specs, sun, n = 1.31) {
 // 60° 棱镜的全部进出面组合 (Parry / Lowitz 的弧由不同的面对产生; 取向群体左右对称, 12 个有序面对已含镜像)
 const WEDGE60 = [[3, 5], [5, 3], [3, 7], [7, 3], [4, 6], [6, 4], [4, 8], [8, 4], [5, 7], [7, 5], [6, 8], [8, 6]];
 
-/** 预设晕弧. 面号: 1 / 2 基面, 3–8 柱面 (与 Light-Point-Trace 相同) */
+/**
+ * 预设晕弧. 面号: 1 / 2 基面, 3–8 柱面 (与 Light-Point-Trace 相同).
+ * Parry 取向按 Light-Point-Trace 的约定: roll 90° = 面 3 朝上. mirror: 再画一份左右镜像 (方位取反) —
+ * 柱晶 / Parry 晶体群体左右对称, 镜像光路 (面 4↔8, 5↔7) 画出的正是镜像的那半边.
+ * 名字与光路取自 336 弧表 (ArcData.cs) 和 HaloCam 词表; 每组都用 Light-Point-Trace 的 classify.js 核对过
+ * 「同一片晕」的全部光路 = 这里的光路 + 镜像 + 晶体自身对称 (取向里自动包含).
+ */
+const P90 = (path, extra) => ({ path, mode: 'parry', fixed: 90, mirror: true, ...extra });
+const COL = (path, extra) => ({ path, mode: 'column', fixed: 90, mirror: true, ...extra });
 export const ARC_PRESETS = {
   tangent:      [{ path: [3, 5], mode: 'column', fixed: 90 }],
   cza:          [{ path: [1, 3], mode: 'plate' }],
@@ -201,8 +247,17 @@ export const ARC_PRESETS = {
   infralateral: [{ path: [1, 3], mode: 'column', fixed: 90 }],
   parry:        WEDGE60.map(path => ({ path, mode: 'parry', fixed: 90 })),
   lowitz:       WEDGE60.map(path => ({ path, mode: 'lowitz', fixed: 270 })),
-  wegener:      [{ path: [3, 1, 5], mode: 'column', fixed: 90, mirror: true }],
-  subhelic:     [{ path: [1, 3, 2], mode: 'column', fixed: 90, mirror: true }],
+  wegener:      [COL([3, 1, 5])],                                   // Wegener 反日弧
+  helic:        [P90([3, 4, 5]), P90([3, 5, 7])],                   // 偕日弧 (表: Helic)
+  subhelic:     [COL([1, 3, 4, 2]), COL([1, 3, 5, 2])],             // 下日弧 (表: 柱晶 Flip Helic)
+  subanthelic:  [P90([3, 1, 4, 5]), P90([3, 1, 5, 7])],             // 对日弧 (表: Parry Flip Anthelic)
+  tricker:      [COL([1, 2, 3, 4, 1], { partial: true })],          // Tricker 反日弧 (端面上部分反射)
+  // 四条 Tape 弧 (HaloCam 词表: 光路 1-4、1-5、4-1、5-1). 336 表的 Tape A/B 把出射面与它的对面并成一组 (8+5 / 4+7),
+  // 在面 3 朝上时不是一条弧 (A 的镜像是 B); 这里按真实的弧分: 出 / 入射面是上斜面 (4, 8) 还是下斜面 (5, 7).
+  tape14:       [P90([1, 4])],                                      // 基面进, 上斜面出
+  tape15:       [P90([1, 5])],                                      // 基面进, 下斜面出
+  tape41:       [P90([4, 1])],                                      // 上斜面进, 基面出 (表: Tape C)
+  tape51:       [P90([5, 1])],                                      // 下斜面进, 基面出 (表: Tape D)
 };
 
 export { angBetween };

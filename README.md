@@ -19,21 +19,26 @@ But halos stay fixed relative to the sun. If the theoretical halo lines sit exac
 
 ## How to use it
 
+A **Tutorial** (top bar) walks through all of this with three sample photos; it opens by itself on the first visit.
+
 1. **Guide lines.** Tick the ones you can see in your photos: circular halos (any radii), parhelia, parhelic circle, horizon, and computed arcs such as tangent, circumzenithal, supralateral and Parry arcs.
-2. **Sun elevation.** Set it by hand, or let the tool compute it from a photo's time and GPS position.
-3. **Align each photo.** The photo stays put in the middle; you drag the guide lines onto its halos, then press **Place on the sky**. The next photo starts from where this one was. If the sun is in the photo, **Click the sun** does half the job in one click.
+2. **Sun elevation.** Set it by hand, let the tool compute it from a photo's time and GPS position, or drag it into place while aligning the first photo.
+3. **Align each photo.** The photo stays put in the middle; you drag the guide lines onto its halos, then press **Place on the sky**. The sun elevation then locks, and the next photo starts from where this one was. If the sun is in the photo, **Click the sun** does half the job in one click. A placed photo is locked; **Adjust this photo** unlocks it.
 4. **Panorama.** Choose the lens and direction of the final picture (fisheye, rectilinear, stereographic or a whole-sky map). Erase anything you do not want from a photo.
 5. **Export.** You get the image and a plain-language description of its lens parameters.
 
 | While aligning | |
 |---|---|
-| Drag | move the guide lines |
+| Drag | move the guide lines. Before the sun elevation is locked, dragging up and down changes the sun elevation instead |
+| Left + right drag | move the guide lines |
 | Right-drag | rotate them about the centre |
-| Shift + wheel | scale them (changes the field of view) |
+| Left button + wheel | scale them quickly (changes the field of view); Shift + wheel scales finely |
 | Wheel | zoom in to check details; changes nothing |
 | Arrow keys, `[` `]`, `−` `=` | fine nudges |
 | Hold Q | hide the guide lines to compare |
 | S, Enter | click the sun, place on the sky |
+
+Dragging moves in one of two ways (switch at the top right of the picture): **Sky** changes only azimuth and elevation, so the horizon never tilts; **Screen** turns about the picture's own axes and keeps the grabbed point exactly under the pointer.
 
 ## What makes it exact
 
@@ -46,7 +51,8 @@ But halos stay fixed relative to the sun. If the theoretical halo lines sit exac
 
 - Lens models for photos: rectilinear, and equidistant, equal-area, stereographic and orthographic fisheye. The starting field of view is read from the photo's 35 mm-equivalent focal length; the 22° halo then calibrates it.
 - Sun elevation from the photo's time and GPS (NOAA solar position, with refraction).
-- Guide lines: circular halos of any radius, parhelia, 120° parhelia, anthelion, subsun, parhelic and subparhelic circles, horizon, elevation circles, azimuth lines; tangent/circumscribed, circumzenithal, circumhorizontal, supralateral, infralateral, Parry, Lowitz, Wegener and subhelic arcs; plus any custom light path.
+- Guide lines: circular halos of any radius, parhelia, 120° parhelia, anthelion, subsun, subparhelia, 120° subparhelia, parhelic and subparhelic circles, horizon, elevation circles, azimuth lines; tangent/circumscribed, circumzenithal, circumhorizontal, supralateral, infralateral, Parry and Lowitz arcs; the helic, subhelic and subanthelic arcs, the Wegener and Tricker anthelic arcs and the four Tape arcs (ray paths 1-4, 1-5, 4-1, 5-1 in Parry crystals); plus any custom light path. Paths whose whole set of orientations collapses onto one curve (subhelic, Tricker) are traced as that curve. An arc that cannot form at the current sun elevation is marked.
+- **Video frames**: cut a halo video into stills (every N seconds, over a chosen range) and add them straight to the stitching, or save them to a folder (a .zip download where the browser cannot write folders).
 - Blending: feathered or overwrite. Exposure matching compares brightness only where photos overlap, so the photo with the sun in it is not wrongly darkened.
 - Per-photo brightness, stacking order and an erase/restore brush.
 - Export up to 8192 px (PNG or JPEG), optionally with the guide lines drawn in.
@@ -63,7 +69,7 @@ npm test           # geometry, sun position and halo-arc checks
 npm run serve      # optional local preview
 ```
 
-`tools/steps-flow.mjs` drives the built page in headless Chrome through the whole workflow with three synthetic photos whose true cameras are known.
+`tools/steps-flow.mjs` and `tools/steps-v2.mjs` drive the built page in headless Chrome (`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`): the whole workflow with three synthetic photos whose true cameras are known, every drag and wheel gesture, video frames and the full tutorial. Add `#fresh,notour` to the page address to start without the saved state or the tutorial.
 
 ## Notes
 

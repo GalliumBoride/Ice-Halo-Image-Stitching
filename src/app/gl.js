@@ -140,7 +140,17 @@ export class Renderer {
     const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
     this.gl = gl;
     this.ok = !!gl;
+    this.lost = false;
+    this.onLost = null; this.onRestore = null;
     if (!gl) return;
+    this._init();
+    // 显存不够等原因被浏览器收回上下文: 停画, 恢复后重建着色器, 由 onRestore 重新上传照片
+    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; if (this.onLost) this.onLost(); });
+    canvas.addEventListener('webglcontextrestored', () => { this._init(); this.lost = false; if (this.onRestore) this.onRestore(); });
+  }
+
+  _init() {
+    const gl = this.gl;
     this.float = !!gl.getExtension('EXT_color_buffer_float') || !!gl.getExtension('EXT_color_buffer_half_float');
     this.aniso = gl.getExtension('EXT_texture_filter_anisotropic');
     this.maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 8192);
@@ -156,8 +166,6 @@ export class Renderer {
     this.white = this._tex1(255);
     this.acc = null;      // { fb, t0, t1, w, h }
     this.out = null;      // 导出用的 8 位目标 { fb, t, w, h }
-    this.lost = false;
-    canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
   }
 
   _tex1(v) {

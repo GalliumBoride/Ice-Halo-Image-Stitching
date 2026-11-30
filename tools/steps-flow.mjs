@@ -4,7 +4,7 @@ const TRUTH = [{ az: -31, el: 21.5, roll: 1.8 }, { az: 1.5, el: 24.5, roll: -1.2
 const out = n => `tools/shots/${n}.png`;
 
 export default async function (t) {
-  await t.ev(`localStorage.clear(); location.hash = '#fresh'; location.reload(); 1`); await t.sleep(1500);
+  await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
   const X = () => t.ev(`JSON.stringify((() => { const r = document.getElementById('plot').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })())`).then(JSON.parse);
   const cam = () => t.ev(`JSON.stringify((() => { const P = __stitch.S.photos[__stitch.S.cur]; return P ? [P.az, P.el, P.roll, P.fov].map(v => +v.toFixed(3)) : null; })())`);
   console.log('gl ok / float:', await t.ev(`JSON.stringify([__stitch.R.ok, __stitch.R.float, __stitch.R.maxTex])`));
@@ -19,8 +19,8 @@ export default async function (t) {
   const before = JSON.parse(await t.ev(`JSON.stringify((() => { const s = __stitch, M = s.curMap(); return [M.cx, M.cy]; })())`));
   await t.drag(ox + before[0] + 60, oy + before[1] + 10, ox + before[0] + 160, oy + before[1] - 30);
   console.log('after left-drag (+100, -40) px:', await cam());
-  // 2) 点太阳
-  await t.ev(`(() => { const P = __stitch.S.photos[0]; Object.assign(P, { az: 0, el: 24, roll: ${TRUTH[0].roll} }); __stitch.refresh(); })(); 1`); await t.sleep(200);
+  // 2) 点太阳 (上一步的竖向拖动改了太阳高度: 先放回示例的 24°)
+  await t.ev(`(() => { __stitch.S.sun.alt = 24; const P = __stitch.S.photos[0]; Object.assign(P, { az: 0, el: 24, roll: ${TRUTH[0].roll} }); __stitch.refresh(); })(); 1`); await t.sleep(200);
   const sunPx = JSON.parse(await t.ev(`JSON.stringify((() => { const s = __stitch, P = s.S.photos[0], M = s.alignMapFor(P, ${JSON.stringify(TRUTH[0])}); const h = 24 * Math.PI / 180; const d = [Math.cos(h), 0, Math.sin(h)]; const B = M.B, x = d[0]*B.r[0]+d[1]*B.r[1]+d[2]*B.r[2], y = d[0]*B.u[0]+d[1]*B.u[1]+d[2]*B.u[2], z = d[0]*B.f[0]+d[1]*B.f[1]+d[2]*B.f[2]; return [M.cx + M.K * x / z, M.cy - M.K * y / z]; })())`));
   await t.ev(`document.getElementById('btnPickSun').click(); 1`); await t.sleep(150);
   await t.mouse('mouseMoved', ox + sunPx[0], oy + sunPx[1], 'none'); await t.mouse('mousePressed', ox + sunPx[0], oy + sunPx[1]); await t.mouse('mouseReleased', ox + sunPx[0], oy + sunPx[1]); await t.sleep(300);
@@ -66,7 +66,7 @@ export default async function (t) {
   await t.ev(`document.getElementById('btnHelp').click(); 1`); await t.sleep(300); await t.shot(out('12-zh-help'));
   // 真实照片: 走文件读取、EXIF、缩图这条路
   if (process.env.REAL_PHOTOS) {
-    await t.ev(`localStorage.clear(); location.hash = '#fresh'; location.reload(); 1`); await t.sleep(1500);
+    await t.ev(`localStorage.clear(); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
     await t.files('#fileIn', process.env.REAL_PHOTOS.split(';'));
     await t.sleep(9000);
     console.log('real photos:', await t.ev(`JSON.stringify(__stitch.S.photos.map(p => ({ name: p.name, size: [p.ow, p.oh], work: [p.w, p.h], fov: +p.fov.toFixed(1), src: p.fovSrc, f35: p.f35, sun: p.sunCalc })))`));

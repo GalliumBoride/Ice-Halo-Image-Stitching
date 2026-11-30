@@ -5,7 +5,7 @@
 
 import {
   D2R, R2D, clamp, wrap180, dirAE, aeOf, dot, LENS, PHOTO_LENSES, VIEW_LENSES, photoK, makeMap, project, unproject,
-  photoMap, aspectOf, viewMap, parhelionDaz, fovFrom35, f35FromFov, smallCircle, almucantar, meridian, aimAt,
+  photoMap, aspectOf, viewMap, parhelionDaz, fovFrom35, f35FromFov, smallCircle, almucantar, meridian, aimAt, screenMove,
 } from './geom.js';
 import { Renderer } from './gl.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
@@ -13,20 +13,24 @@ import { computeGains, luminanceOf } from './gains.js';
 import { describe } from './describe.js';
 import { t, tMap, setLang, detectLang, applyI18n, LANGS, lang } from './i18n.js';
 import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
+import { createTour } from './tour.js';
+import { createVideoTool } from './video.js';
 
 /* global WORKER_SRC */
-const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang';
+const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour';
 const $ = id => document.getElementById(id);
 
 // ---------------------------------------------------------------- 辅助线目录
 const GUIDES = [   // [id, 颜色, 图例样式, 常用 (否则收在「更多」里)]
   ['parhelia', '#5eead4', 'dot', true], ['phc', '#67d4ff', 'line', true], ['horizon', '#b4e04a', 'line', true], ['sun', '#ffb020', 'dot', true],
-  ['alt', '#f3e3a0', 'line'], ['azl', '#cfd4db', 'line'], ['p120', '#99f6e4', 'dot'], ['anthelion', '#ddd6fe', 'dot'],
-  ['subsun', '#fdba74', 'dot'], ['subphc', '#93c5fd', 'line'],
+  ['p120', '#99f6e4', 'dot'], ['anthelion', '#ddd6fe', 'dot'], ['subsun', '#fdba74', 'dot'], ['subparhelia', '#86efac', 'dot'],
+  ['sub120', '#bef264', 'dot'], ['subphc', '#93c5fd', 'line'], ['alt', '#f3e3a0', 'line'], ['azl', '#cfd4db', 'line'],
 ];
 const ARCS = [     // [id, 颜色, 常用]
   ['tangent', '#fde047', true], ['cza', '#c4b5fd', true], ['supralateral', '#4ade80', true], ['parry', '#ff7849', true],
-  ['cha', '#f0abfc'], ['infralateral', '#22d3ee'], ['lowitz', '#e2e8f0'], ['wegener', '#fca5a5'], ['subhelic', '#a8b4c4'],
+  ['cha', '#f0abfc'], ['infralateral', '#22d3ee'], ['lowitz', '#e2e8f0'], ['wegener', '#fca5a5'],
+  ['helic', '#fdba74'], ['subhelic', '#a5b4fc'], ['subanthelic', '#f9a8d4'], ['tricker', '#fcd34d'],
+  ['tape14', '#5eead4'], ['tape15', '#67e8f9'], ['tape41', '#d9f99d'], ['tape51', '#fda4af'],
 ];
 const HALO_COLORS = ['#ffa62b', '#f472b6', '#f5d0fe', '#fde68a', '#a5f3fc', '#fecaca', '#bbf7d0'];
 const CUSTOM_COLORS = ['#e879f9', '#34d399', '#facc15', '#60a5fa', '#f87171', '#a3e635'];
@@ -43,7 +47,7 @@ const S = {
   view: { lens: 'equalarea', fov: 180, az: 0, el: 90, roll: 0 },
   zoom: 1, panX: 0, panY: 0,
   aids: { opacity: 1, enhance: false, showPlaced: true, peek: false },
-  tool: 'move', brush: 48, pickSun: false, space: false,
+  tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky',
   exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, lines: false, fmt: 'png', quality: 95 },
 };
 let remembered = {};                    // 照片标识 → 上次的相机 (自动保存 / 项目文件), 再次添加同一张照片时套用
@@ -114,14 +118,17 @@ function guideGeom() {
   if (G.on.p120) for (const s of [-1, 1]) marks.push({ c: colorOf('p120'), d: dirAE(s * 120, h), kind: 'ring' });
   if (G.on.anthelion) marks.push({ c: colorOf('anthelion'), d: dirAE(180, h), kind: 'ring' });
   if (G.on.subsun) marks.push({ c: colorOf('subsun'), d: dirAE(0, -h), kind: 'ring' });
+  if (G.on.subparhelia) { const dp = parhelionDaz(h); if (dp != null) for (const s of [-1, 1]) marks.push({ c: colorOf('subparhelia'), d: dirAE(s * dp, -h), kind: 'ring' }); }
+  if (G.on.sub120) for (const s of [-1, 1]) marks.push({ c: colorOf('sub120'), d: dirAE(s * 120, -h), kind: 'ring' });
   if (G.on.sun) marks.push({ c: colorOf('sun'), d: Sd, kind: 'sun' });
   guideCache = { key, lines, marks };
   return guideCache;
 }
 function arcLineSets() {
   const out = [];
-  for (const [id, c] of ARCS) if (S.guides.arcs[id] && arcData[id]) out.push({ c, lines: arcData[id].lines });
-  S.guides.custom.forEach((cu, i) => { const d = arcData[cu.id]; if (cu.on !== false && d) out.push({ c: CUSTOM_COLORS[i % CUSTOM_COLORS.length], lines: d.lines }); });
+  const fresh = d => d && Math.abs(d.sun - S.sun.alt) < 0.005;
+  for (const [id, c] of ARCS) if (S.guides.arcs[id] && fresh(arcData[id])) out.push({ c, lines: arcData[id].lines });
+  S.guides.custom.forEach((cu, i) => { const d = arcData[cu.id]; if (cu.on !== false && fresh(d)) out.push({ c: CUSTOM_COLORS[i % CUSTOM_COLORS.length], lines: d.lines }); });
   return out;
 }
 
@@ -213,9 +220,11 @@ function frame() {
   raf = 0;
   const r = plot.getBoundingClientRect();
   SW = Math.max(60, r.width); SH = Math.max(60, r.height); DPR = Math.min(window.devicePixelRatio || 1, 2);
-  if (R && R.ok) for (const p of S.photos) if (p.maskDirty && p.mask) { p.maskTex = R.maskTexture(p.mask.canvas, p.maskTex); p.maskDirty = false; }
-  draw();
-  syncUI();
+  try {
+    if (R && R.ok && !R.lost) for (const p of S.photos) if (p.maskDirty && p.mask) { p.maskTex = R.maskTexture(p.mask.canvas, p.maskTex); p.maskDirty = false; }
+    draw();
+  } catch (err) { console.error(err); }
+  try { syncUI(); } catch (err) { console.error(err); }
 }
 function sceneNow() {
   const P = cur();
@@ -229,7 +238,7 @@ function sceneNow() {
 }
 function draw() {
   const sc = sceneNow();
-  if (R && R.ok) R.render(sc, SW, SH, DPR);
+  if (R && R.ok && !R.lost) R.render(sc, SW, SH, DPR);
   const w = Math.round(SW * DPR), h = Math.round(SH * DPR);
   if (ovCanvas.width !== w || ovCanvas.height !== h) { ovCanvas.width = w; ovCanvas.height = h; }
   const g = octx;
@@ -278,7 +287,7 @@ function exposureGains() {
 let gainTimer = 0;
 function scheduleGains() { clearTimeout(gainTimer); gainTimer = setTimeout(() => { exposureGains(); refresh(); }, 40); }
 
-function makePhoto(name, source, ow, oh, ex) {
+function makePhoto(name, source, ow, oh, ex, keep) {
   const w = source.width, h = source.height, aspect = Math.max(w, h) / Math.min(w, h);
   const tc = document.createElement('canvas'), ts = 240 / Math.max(w, h);
   tc.width = Math.max(1, Math.round(w * ts)); tc.height = Math.max(1, Math.round(h * ts));
@@ -292,6 +301,7 @@ function makePhoto(name, source, ow, oh, ex) {
     lum: luminanceOf(lg.getImageData(0, 0, lc.width, lc.height)),
     lens: S.lastLens, fov: 67, fovSrc: 'guess', f35: ex.f35 || null, az: 0, el: S.sun.alt, roll: 0,
     placed: false, visible: true, ev: 0, autoGain: 1, touched: false, mask: null, maskTex: null, masked: false, maskDirty: false, sunCalc: null,
+    keep,                                         // 显卡上下文丢了以后重新上传纹理用: 原文件 (File / Blob) 或画布
   };
   const sib = S.photos.find(q => q.w === w && q.h === h && q.f35 === P.f35 && (q.placed || q.touched));
   if (sib) { P.lens = sib.lens; P.fov = sib.fov; P.fovSrc = sib.fovSrc === 'guess' ? 'set' : sib.fovSrc; }
@@ -303,17 +313,32 @@ function makePhoto(name, source, ow, oh, ex) {
   return P;
 }
 
-async function loadFile(file) {
-  const ex = readExif(await file.slice(0, 262144).arrayBuffer());
+async function decodeImage(file) {
   let bmp = await createImageBitmap(file);
   const ow = bmp.width, oh = bmp.height, cap = Math.min(R.maxTex, 4096);
   if (Math.max(ow, oh) > cap) {
     const s = cap / Math.max(ow, oh), b2 = await createImageBitmap(bmp, { resizeWidth: Math.round(ow * s), resizeHeight: Math.round(oh * s), resizeQuality: 'high' });
     bmp.close(); bmp = b2;
   }
-  const P = makePhoto(file.name, bmp, ow, oh, ex);
+  return { bmp, ow, oh };
+}
+async function loadFile(file) {
+  const ex = readExif(await file.slice(0, 262144).arrayBuffer());
+  const { bmp, ow, oh } = await decodeImage(file);
+  const P = makePhoto(file.name, bmp, ow, oh, ex, file);
   bmp.close();
   return P;
+}
+/** 显卡上下文恢复以后: 重新上传全部照片和遮罩 */
+async function reuploadAll() {
+  for (const P of S.photos) {
+    try {
+      if (P.keep instanceof Blob) { const { bmp } = await decodeImage(P.keep); P.tex = R.photoTexture(bmp); bmp.close(); }
+      else if (P.keep) P.tex = R.photoTexture(P.keep);
+      P.maskTex = null; if (P.mask) P.maskDirty = true;
+    } catch (e) { console.error(e); }
+  }
+  setStatus(null); refresh();
 }
 
 /** 套用记住的相机 (自动保存或项目文件). 返回是否直接放回了天球 */
@@ -377,7 +402,9 @@ async function addSamples() {
     setStatus(t('status.loading', { i: ++i, n: SAMPLES.length }));
     await new Promise(r => setTimeout(r, 20));
     const cv = renderSample(sp);
-    out.push(makePhoto(sp.name, cv, cv.width, cv.height, { f35: sp.f35 }));
+    const P = makePhoto(sp.name, cv, cv.width, cv.height, { f35: sp.f35 }, cv);
+    P.sample = true;
+    out.push(P);
   }
   setStatus(null);
   if (!S.sun.locked && !placedList().length) { S.sun.alt = SAMPLE_SUN; S.sun.touched = true; for (const p of out) p.el = SAMPLE_SUN; requestArcs(); }
@@ -420,7 +447,7 @@ function unplace() {
   const P = cur();
   if (!P || !P.placed) return;
   P.placed = false;
-  if (S.mode !== 'align') setMode('align');
+  if (S.mode !== 'align') { const i = S.cur; setMode('align'); S.cur = i; S.zoom = 1; S.panX = S.panY = 0; }
   scheduleGains();
   toast(t('toast.canAdjust'));
   save(); refresh();
@@ -457,7 +484,7 @@ function preset(k) {
   if (k === 'equi') { Object.assign(V, { lens: 'equirect', fov: 360, az: 0, el: 0, roll: 0 }); S.exp.aspect = '2:1'; }
   save(); refresh();
 }
-function setSun(v, fromUser = true) {
+function setSun(v, fromUser = true) {   // 拖动中连续调用: requestArcs / save 都有防抖
   if (S.sun.locked || !Number.isFinite(v)) return;
   const old = S.sun.alt;
   S.sun.alt = clamp(Math.round(v * 100) / 100, -10, 90);
@@ -504,28 +531,69 @@ function clearMask() {
 }
 
 // ---------------------------------------------------------------- 指针与键盘
+// 对齐时 (照片不动, 动的是辅助线):
+//   左键拖  太阳高度没锁: 左右 = 移动, 上下 = 太阳高度;  锁定以后: 移动
+//   左右键一起拖 = 移动;  右键拖 = 绕画面中心转;  左键按住 + 滚轮 = 快速改视场;  Shift + 滚轮 = 细调视场;  滚轮 = 放大
+//   移动有两种: 天球 (只改方位和仰角, 地平线不歪) / 屏幕 (绕画面自己的轴转, 抓住的点始终跟着鼠标)
+// 全景时: 左键 / 左右键拖 = 移动视角, 右键拖 = 转, 滚轮 = 视场
 let drag = null;
 const pointers = new Map();
-let pinch = null;
-function editable() {
-  const P = cur();
-  if (S.mode === 'align' && P && P.placed) { toast(t('toast.isFixed')); return false; }
-  return true;
-}
+let pinch = null, heldButtons = 0;
 const camNow = () => (S.mode === 'align' ? cur() : S.view);
 const mapForCam = cam => (S.mode === 'align' ? alignMapFor(cur(), cam) : viewMap({ ...S.view, ...cam }, frameRect()));
 function localXY(e) { const r = plot.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 function touchCam(cam) { if (S.mode === 'align') { cam.touched = true; if (cam.fovSrc === 'guess') cam.fovSrc = 'set'; } }
 function fovLimit(cam) { return LENS[cam.lens].fovMax; }
-function rollBy(cam, a, b, M) {
-  if (cam.lens === 'equirect' || Math.hypot(a[0] - M.cx, a[1] - M.cy) < 14 || Math.hypot(b[0] - M.cx, b[1] - M.cy) < 14) return;
-  cam.roll = wrap180(cam.roll + wrap180((Math.atan2(b[1] - M.cy, b[0] - M.cx) - Math.atan2(a[1] - M.cy, a[0] - M.cx)) * R2D));
-}
 function scaleFov(cam, factor) { cam.fov = clamp(cam.fov * factor, 5, fovLimit(cam)); }
 function zoomAt(p, factor) {
   const z0 = S.zoom, z1 = clamp(z0 * factor, 0.3, 32), cx = SW / 2, cy = SH / 2;
   const qx = (p[0] - cx - S.panX) / z0, qy = (p[1] - cy - S.panY) / z0;
   S.zoom = z1; S.panX = p[0] - cx - qx * z1; S.panY = p[1] - cy - qy * z1;
+}
+/** 这张照片已经放上天球: 不让改, 并让「重新调整」按钮闪一下 */
+function editable() {
+  const P = cur();
+  if (S.mode === 'align' && P && P.placed) {
+    const a = $('actions');
+    a.classList.remove('nudge'); void a.offsetWidth; a.classList.add('nudge');
+    return false;
+  }
+  return true;
+}
+/** 画面上 a 处的天空挪到 b 处 (按当前的移动方式) */
+function moveBy(cam, a, b) {
+  const M = mapForCam(cam);
+  if (S.moveMode === 'screen') screenMove(cam, a, b, M, mapForCam);
+  else { const d = unproject(a[0], a[1], M); if (d) aimAt(cam, d, b[0], b[1], mapForCam); }
+}
+/** 太阳高度还没锁时的左键: 左右照常移动, 上下改太阳高度 (辅助线整体跟着太阳上下走, 地平线不动) */
+function moveSunBy(cam, a, b) {
+  const M = mapForCam(cam);
+  if (S.moveMode === 'screen') screenMove(cam, a, [b[0], a[1]], M, mapForCam);
+  else {
+    const d0 = unproject(a[0], a[1], M), d1 = unproject(b[0], a[1], M);
+    if (d0 && d1) cam.az = wrap180(cam.az + wrap180(aeOf(d0)[0] - aeOf(d1)[0]));
+  }
+  const degPerPx = R2D / M.K;                                     // 画面中心处每像素多少度 (各镜头 g'(0) = 1)
+  if (b[1] !== a[1]) setSun(S.sun.alt - (b[1] - a[1]) * degPerPx, true, false);
+}
+function rollBy(cam, a, b, M) {
+  if (cam.lens === 'equirect' || Math.hypot(a[0] - M.cx, a[1] - M.cy) < 14 || Math.hypot(b[0] - M.cx, b[1] - M.cy) < 14) return;
+  cam.roll = wrap180(cam.roll + wrap180((Math.atan2(b[1] - M.cy, b[0] - M.cx) - Math.atan2(a[1] - M.cy, a[0] - M.cx)) * R2D));
+}
+/** 当前按着的键 → 要做的事 */
+function actionOf(buttons, e) {
+  if (S.mode === 'align') {
+    if ((buttons & 4) || ((buttons & 1) && S.space)) return 'pan';
+    if ((buttons & 3) === 3) return 'move';
+    if (buttons & 2) return 'roll';
+    if (buttons & 1) return e.shiftKey ? 'roll' : (S.sun.locked ? 'move' : 'moveSun');
+    return null;
+  }
+  if ((buttons & 3) === 3) return 'move';
+  if (buttons & 2) return 'roll';
+  if (buttons & 1) return S.tool !== 'move' ? 'paint' : e.shiftKey ? 'roll' : 'move';
+  return null;
 }
 
 glCanvas.addEventListener('contextmenu', e => e.preventDefault());
@@ -535,25 +603,20 @@ glCanvas.addEventListener('pointerdown', e => {
   const p = localXY(e);
   glCanvas.setPointerCapture(e.pointerId);
   pointers.set(e.pointerId, p);
+  heldButtons = e.buttons || (e.pointerType === 'touch' ? 1 : 0);
   if (pointers.size === 2) {                         // 双指: 捏合 = 放大 (对齐) / 视场 (全景), 扭转 = 旋转
     const [a, b] = [...pointers.values()];
     pinch = { d: Math.hypot(b[0] - a[0], b[1] - a[1]), ang: Math.atan2(b[1] - a[1], b[0] - a[0]) };
     drag = null; return;
   }
-  const M = curMap();
-  if (S.mode === 'align') {
-    if (S.pickSun && e.button === 0) {
-      if (editable()) { aimAt(P, dirAE(0, S.sun.alt), p[0], p[1], cam => alignMapFor(P, cam)); touchCam(P); toast(t('toast.sunPicked'), 6000); save(); }
-      S.pickSun = false; refresh(); return;
-    }
-    if (e.button === 1 || (e.button === 0 && S.space)) drag = { kind: 'pan', last: p };
-    else if (e.button === 2 || (e.button === 0 && e.shiftKey)) drag = editable() ? { kind: 'roll', last: p } : null;
-    else if (e.button === 0) { const d = unproject(p[0], p[1], M); drag = d && editable() ? { kind: 'sky', d, last: p } : null; }
-  } else {
-    if (S.tool !== 'move' && e.button === 0) { drag = { kind: 'paint', last: p }; paint(p, p); }
-    else if (e.button === 2 || (e.button === 0 && e.shiftKey)) drag = { kind: 'roll', last: p };
-    else if (e.button === 0) { const d = unproject(p[0], p[1], M); drag = d ? { kind: 'sky', d, last: p } : null; }
+  if (S.mode === 'align' && S.pickSun && e.button === 0) {
+    if (editable()) { aimAt(P, dirAE(0, S.sun.alt), p[0], p[1], cam => alignMapFor(P, cam)); touchCam(P); toast(t('toast.sunPicked'), 6000); save(); }
+    S.pickSun = false; refresh(); return;
   }
+  const act = actionOf(heldButtons, e);
+  if (act && act !== 'pan' && act !== 'paint' && S.mode === 'align' && !editable()) { drag = { last: p, blocked: true }; return; }
+  if (act === 'paint') paint(p, p);
+  drag = { last: p };
   refresh();
 });
 glCanvas.addEventListener('pointermove', e => {
@@ -567,19 +630,25 @@ glCanvas.addEventListener('pointermove', e => {
     if ((S.mode === 'pano' || !cam.placed) && cam.lens !== 'equirect') { cam.roll = wrap180(cam.roll + wrap180((ang - pinch.ang) * R2D)); touchCam(cam); }
     pinch = { d, ang }; refresh(); return;
   }
+  if (e.pointerType !== 'touch') heldButtons = e.buttons;     // 鼠标按下第二个键不会再来 pointerdown, 只看 buttons
   if (!drag) { readout(p); if (S.pickSun || (S.mode === 'pano' && S.tool !== 'move')) refresh(); return; }
-  const cam = camNow();
-  if (drag.kind === 'sky') { aimAt(cam, drag.d, p[0], p[1], mapForCam); touchCam(cam); }
-  else if (drag.kind === 'roll') { rollBy(cam, drag.last, p, curMap()); touchCam(cam); }
-  else if (drag.kind === 'pan') { S.panX += p[0] - drag.last[0]; S.panY += p[1] - drag.last[1]; }
-  else if (drag.kind === 'paint') paint(drag.last, p);
+  const act = actionOf(heldButtons || (e.pointerType === 'touch' ? 1 : 0), e), cam = camNow(), a = drag.last;
+  if (!act) { drag = null; save(); refresh(); return; }
+  if (act !== 'pan' && act !== 'paint' && S.mode === 'align' && cur().placed) {
+    if (!drag.blocked) { editable(); drag.blocked = true; }
+  } else if (act === 'move') { moveBy(cam, a, p); touchCam(cam); }
+  else if (act === 'moveSun') { moveSunBy(cam, a, p); touchCam(cam); }
+  else if (act === 'roll') { rollBy(cam, a, p, curMap()); touchCam(cam); }
+  else if (act === 'pan') { S.panX += p[0] - a[0]; S.panY += p[1] - a[1]; }
+  else if (act === 'paint') paint(a, p);
   drag.last = p;
   readout(p); refresh();
 });
 function endPointer(e) {
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinch = null;
-  if (drag) { drag = null; save(); refresh(); }
+  heldButtons = e.pointerType === 'touch' ? 0 : (e.buttons || 0);
+  if (drag && !heldButtons) { drag = null; save(); requestArcs(); refresh(); }
 }
 glCanvas.addEventListener('pointerup', endPointer);
 glCanvas.addEventListener('pointercancel', endPointer);
@@ -588,12 +657,14 @@ glCanvas.addEventListener('wheel', e => {
   e.preventDefault();
   const P = cur();
   if (!P) return;
-  const p = localXY(e), dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+  const p = localXY(e), dy = (e.deltaMode === 1 ? 32 : 1) * (e.deltaY || e.deltaX), left = !!((e.buttons | heldButtons) & 1);
   if (S.mode === 'align') {
-    if (e.shiftKey) { if (!editable()) return; scaleFov(P, Math.exp((dy || e.deltaX) * 0.0004)); touchCam(P); save(); }
-    else zoomAt(p, Math.exp(-dy * 0.0016));
-  } else { scaleFov(S.view, Math.exp(dy * 0.0009)); save(); }
-  refresh();
+    if (left || e.shiftKey) {                                  // 左键按住 + 滚轮: 快速; Shift + 滚轮: 细调
+      if (!editable()) return;
+      scaleFov(P, Math.exp(dy * (left ? 0.0004 : 0.00005))); touchCam(P); save();
+    } else zoomAt(p, Math.exp(-dy * 0.0016));
+  } else { scaleFov(S.view, Math.exp(dy * (e.shiftKey ? 0.00015 : 0.0009))); save(); }
+  readout(p); refresh();
 }, { passive: false });
 
 function readout(p) {
@@ -606,31 +677,31 @@ function readout(p) {
 }
 
 document.addEventListener('keydown', e => {
-  if (e.target.closest && e.target.closest('input, select, textarea')) return;
+  const tgt = e.target;
+  if (tgt.closest && tgt.closest('input, select, textarea, [contenteditable]')) return;
   if (e.key === 'Escape') { S.pickSun = false; closeDialogs(); refresh(); return; }
-  if (!$('dlgExport').hidden || !$('dlgHelp').hidden) return;
+  if ([...document.querySelectorAll('.modal')].some(m => !m.hidden)) return;
+  // 焦点在按钮上时, 回车 / 空格是「按这个按钮」, 不能再当快捷键 (否则一次回车放上两张)
+  if ((e.key === 'Enter' || e.key === ' ') && tgt.closest && tgt.closest('button, a, summary, [role="button"]')) return;
   if (e.key === ' ') { S.space = true; e.preventDefault(); return; }
   if (e.key === 'q' || e.key === 'Q') { if (!S.aids.peek) { S.aids.peek = true; refresh(); } return; }
   const cam = camNow();
   if (!cur() || !cam || e.ctrlKey || e.metaKey || e.altKey) return;
   const st = (S.mode === 'align' ? 0.05 : 0.5) * (e.shiftKey ? 10 : 1);
-  const nudge = (da, de, dr, df) => {
-    e.preventDefault();
-    if (!editable()) return;
-    cam.az = wrap180(cam.az + da); cam.el = clamp(cam.el + de, -90, 90);
-    if (cam.lens !== 'equirect') cam.roll = wrap180(cam.roll + dr);
-    if (df) scaleFov(cam, 1 + df);
-    touchCam(cam); save(); refresh();
-  };
-  // 方向键: 画面上的辅助线 (全景时是天空) 朝箭头方向走
-  if (e.key === 'ArrowLeft') nudge(st, 0, 0, 0);
-  else if (e.key === 'ArrowRight') nudge(-st, 0, 0, 0);
-  else if (e.key === 'ArrowUp') nudge(0, -st, 0, 0);
-  else if (e.key === 'ArrowDown') nudge(0, st, 0, 0);
-  else if (e.key === '[') nudge(0, 0, -st, 0);
-  else if (e.key === ']') nudge(0, 0, st, 0);
-  else if (e.key === '-' || e.key === '_') nudge(0, 0, 0, 0.001 * (e.shiftKey ? 10 : 1));
-  else if (e.key === '=' || e.key === '+') nudge(0, 0, 0, -0.001 * (e.shiftKey ? 10 : 1));
+  const nudge = fn => { e.preventDefault(); if (!editable()) return; fn(); touchCam(cam); save(); refresh(); };
+  // 方向键: 画面上的辅助线 (全景时是天空) 朝箭头方向走 st 度 (画面中心处)
+  const shift = (dx, dy) => nudge(() => {
+    const M = mapForCam(cam), k = M.K * D2R * st;
+    moveBy(cam, [M.cx, M.cy], [M.cx + dx * k, M.cy + dy * k]);
+  });
+  if (e.key === 'ArrowLeft') shift(-1, 0);
+  else if (e.key === 'ArrowRight') shift(1, 0);
+  else if (e.key === 'ArrowUp') shift(0, -1);
+  else if (e.key === 'ArrowDown') shift(0, 1);
+  else if (e.key === '[') nudge(() => { if (cam.lens !== 'equirect') cam.roll = wrap180(cam.roll - st); });
+  else if (e.key === ']') nudge(() => { if (cam.lens !== 'equirect') cam.roll = wrap180(cam.roll + st); });
+  else if (e.key === '-' || e.key === '_') nudge(() => scaleFov(cam, 1 + 0.001 * (e.shiftKey ? 10 : 1)));
+  else if (e.key === '=' || e.key === '+') nudge(() => scaleFov(cam, 1 - 0.001 * (e.shiftKey ? 10 : 1)));
   else if (e.key === '0' && S.mode === 'align') { S.zoom = 1; S.panX = S.panY = 0; refresh(); }
   else if ((e.key === 's' || e.key === 'S') && S.mode === 'align') { if (editable()) { S.pickSun = !S.pickSun; refresh(); } }
   else if (e.key === 'Enter' && S.mode === 'align') { e.preventDefault(); place(); }
@@ -641,10 +712,11 @@ document.addEventListener('keyup', e => {
   if (e.key === ' ') S.space = false;
   if (e.key === 'q' || e.key === 'Q') { S.aids.peek = false; refresh(); }
 });
-window.addEventListener('blur', () => { S.space = false; if (S.aids.peek) { S.aids.peek = false; refresh(); } });
+window.addEventListener('blur', () => { S.space = false; heldButtons = 0; if (S.aids.peek) { S.aids.peek = false; refresh(); } });
 
 // ---------------------------------------------------------------- 导出
 function download(blob, name) {
+  window.__lastDownload = { name, size: blob.size, blob };          // 测试用
   const a = document.createElement('a'), url = URL.createObjectURL(blob);
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
@@ -691,7 +763,7 @@ async function doExport() {
   dis($('btnSaveImg'), false); dis($('btnSaveTxt'), false); dis($('btnCopyTxt'), false);
   refresh();
 }
-function closeDialogs() { $('dlgExport').hidden = true; $('dlgHelp').hidden = true; }
+function closeDialogs() { $('dlgExport').hidden = true; $('dlgHelp').hidden = true; if (video && !video.busy) video.close(); }
 
 // ---------------------------------------------------------------- 保存 / 项目文件
 function photoRecord(p, withMask) {
@@ -706,7 +778,7 @@ function settingsData() {
   return {
     sun: { alt: S.sun.alt }, lastLens: S.lastLens,
     guides: { on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(c => ({ path: c.path, mode: c.mode })), width: G.width, opacity: G.opacity },
-    view: S.view, exp: S.exp, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced },
+    view: S.view, exp: S.exp, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced }, moveMode: S.moveMode,
   };
 }
 function applySettings(d) {
@@ -724,6 +796,7 @@ function applySettings(d) {
   if (d.exp) for (const k of Object.keys(S.exp)) if (d.exp[k] !== undefined && typeof d.exp[k] === typeof S.exp[k]) S.exp[k] = d.exp[k];
   if (d.aids) { S.aids.enhance = !!d.aids.enhance; S.aids.showPlaced = d.aids.showPlaced !== false; }
   if (d.lastLens && PHOTO_LENSES.includes(d.lastLens)) S.lastLens = d.lastLens;
+  if (d.moveMode === 'sky' || d.moveMode === 'screen') S.moveMode = d.moveMode;
   if (d.sun && Number.isFinite(d.sun.alt) && !S.sun.locked) S.sun.alt = clamp(d.sun.alt, -10, 90);
 }
 let customSeq = 0, saveTimer = 0;
@@ -819,7 +892,11 @@ function renderFilm() {
 function hintHTML() {
   const P = cur(), K = (k, d) => `<span><kbd>${t(k)}</kbd>${t(d)}</span>`;
   if (!P) return '';
-  if (S.mode === 'align') return P.placed ? `<span>${t('hint.fixed')}</span>` : K('k.drag', 'hint.dragGuides') + K('k.rdrag', 'hint.roll') + K('k.swheel', 'hint.fov') + K('k.wheel', 'hint.zoom') + `<span><kbd>Q</kbd>${t('hint.hide')}</span>`;
+  if (S.mode === 'align') {
+    if (P.placed) return K('k.wheel', 'hint.zoom') + K('k.space', 'hint.pan');
+    return (S.sun.locked ? K('k.drag', 'hint.move') : K('k.drag', 'hint.moveSun')) + K('k.lrdrag', 'hint.move') + K('k.rdrag', 'hint.roll')
+      + K('k.lwheel', 'hint.fov') + K('k.wheel', 'hint.zoom') + K('k.q', 'hint.hide');
+  }
   if (S.tool !== 'move') return K('k.drag', S.tool === 'erase' ? 'hint.erase' : 'hint.restore') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.viewFov');
   return K('k.drag', 'hint.dragView') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.viewFov');
 }
@@ -836,7 +913,11 @@ function syncUI() {
   for (const b of chipEls()) {
     const id = b.dataset.id, k = b.dataset.k;
     if (k === 'g') attr(b, 'aria-pressed', String(!!G.on[id]));
-    else if (k === 'a') { attr(b, 'aria-pressed', String(!!G.arcs[id])); cls(b, 'busy', !!G.arcs[id] && !fresh(id)); }
+    else if (k === 'a') {
+      const on = !!G.arcs[id], none = on && fresh(id) && !arcData[id].lines.length;
+      attr(b, 'aria-pressed', String(on)); cls(b, 'busy', on && !fresh(id)); cls(b, 'none', none);
+      attr(b, 'title', none ? t('s1.noArc', { h: S.sun.alt.toFixed(1) }) : t('a.' + id));
+    }
     else { const cu = G.custom.find(c => c.id === id), on = !cu || cu.on !== false; attr(b, 'aria-pressed', String(on)); cls(b, 'busy', on && !fresh(id)); }
   }
   hid($('rowAlt'), !G.on.alt); hid($('rowAz'), !G.on.azl);
@@ -878,9 +959,11 @@ function syncUI() {
   // 画面右下角: 对齐时的两个主要动作
   hid($('actions'), !(P && align));
   if (P && align) {
-    hid($('btnPickSun'), P.placed); hid($('btnPlace'), P.placed); hid($('btnUnplace'), !P.placed);
+    hid($('btnPickSun'), P.placed); hid($('btnPlace'), P.placed); hid($('btnUnplace'), !P.placed); hid($('placedBadge'), !P.placed);
     attr($('btnPickSun'), 'aria-pressed', String(S.pickSun)); txt($('pickSunText'), t(S.pickSun ? 's3.pickSunOn' : 's3.pickSun'));
   }
+  hid($('btnUnplace2'), !(P && P.placed));
+  for (const b of $('moveSeg').children) cls(b, 'on', b.dataset.v === S.moveMode);
   // ④ 全景
   const V = S.view, lensNames = tMap('s3.lensNames');
   val($('vLens'), V.lens); val($('vFov'), Math.round(V.fov)); val($('vAz'), V.az.toFixed(1)); val($('vEl'), V.el.toFixed(1)); val($('vRoll'), V.roll.toFixed(1));
@@ -934,7 +1017,7 @@ function bind() {
   $('selLang').addEventListener('change', e => {
     setLang(e.target.value);
     try { localStorage.setItem(STORE_LANG, e.target.value); } catch (err) { /* 忽略 */ }
-    applyI18n(); buildChips(); refresh();
+    applyI18n(); buildChips(); if (tour) tour.relocalize(); refresh();
   });
   // 步骤折叠
   for (const id of ['step1', 'step2', 'step3', 'step4', 'step5'])
@@ -999,6 +1082,7 @@ function bind() {
   $('swPlaced').addEventListener('change', e => { S.aids.showPlaced = e.target.checked; save(); refresh(); });
   $('btnPlace').addEventListener('click', place);
   $('btnUnplace').addEventListener('click', unplace);
+  $('btnUnplace2').addEventListener('click', unplace);
   $('btnRemove').addEventListener('click', removePhoto);
   // ④ 全景
   document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => preset(b.dataset.preset)));
@@ -1018,7 +1102,7 @@ function bind() {
   $('btnFront').addEventListener('click', () => move(1));
   $('brush').addEventListener('input', e => { S.brush = +e.target.value; refresh(); });
   $('btnClearMask').addEventListener('click', clearMask);
-  $('btnRealign').addEventListener('click', () => setMode('align'));
+  $('btnRealign').addEventListener('click', unplace);
   // ⑤ 导出
   seg('blendSeg', v => { S.exp.blend = v; });
   seg('fmtSeg', v => { S.exp.fmt = v; });
@@ -1031,17 +1115,26 @@ function bind() {
   $('btnExportTop').addEventListener('click', () => { if (S.mode !== 'pano') setMode('pano'); if (placedList().length) { setOpen('step5', true); $('step5').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } });
   // 画面
   seg('modeSeg', v => setMode(v));
+  seg('moveSeg', v => { S.moveMode = v; });
   $('btnFit').addEventListener('click', () => { S.zoom = 1; S.panX = S.panY = 0; refresh(); });
   $('btnGuides').addEventListener('click', () => { S.guides.show = !S.guides.show; refresh(); });
   let dragDepth = 0;
   plot.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; plot.classList.add('dropping'); });
   plot.addEventListener('dragover', e => e.preventDefault());
   plot.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; plot.classList.remove('dropping'); } });
-  plot.addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; plot.classList.remove('dropping'); if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+  plot.addEventListener('drop', e => {
+    e.preventDefault(); dragDepth = 0; plot.classList.remove('dropping');
+    const files = e.dataTransfer ? [...e.dataTransfer.files] : [];
+    const vidFile = files.find(f => f.type.startsWith('video/') || /.(mp4|mov|m4v|webm|mkv)$/i.test(f.name));
+    if (vidFile) { video.open(vidFile); return; }                    // 拖进来的是视频: 打开拆帧
+    if (files.length) addFiles(files);
+  });
   window.addEventListener('dragover', e => e.preventDefault());
   window.addEventListener('drop', e => e.preventDefault());
   // 顶栏 / 对话框
   $('btnHelp').addEventListener('click', () => { $('dlgHelp').hidden = false; });
+  $('btnTour').addEventListener('click', () => tour.open(0));
+  $('btnVideo').addEventListener('click', () => video.open());
   $('btnCloseHelp').addEventListener('click', closeDialogs);
   $('btnCloseExp').addEventListener('click', closeDialogs);
   for (const id of ['dlgHelp', 'dlgExport']) $(id).addEventListener('pointerdown', e => { if (e.target.id === id) closeDialogs(); });
@@ -1060,17 +1153,29 @@ function bind() {
 }
 
 // ---------------------------------------------------------------- 启动
-let savedLang = null;
-try { savedLang = localStorage.getItem(STORE_LANG); } catch (e) { /* 忽略 */ }
+let savedLang = null, tourSeen = false;
+try { savedLang = localStorage.getItem(STORE_LANG); tourSeen = localStorage.getItem(STORE_TOUR) === '1'; } catch (e) { /* 忽略 */ }
 setLang(detectLang(savedLang));
-const FRESH = location.hash === '#fresh';       // 网址加 #fresh: 不读上次的存档, 从默认状态开始
-if (!FRESH) restore();
+// 网址开关: #fresh 不读上次的存档; #tour 打开教程; #notour 不自动弹教程 (可以组合, 如 #fresh,notour)
+const FLAGS = new Set(location.hash.slice(1).split(/[,&+]/).filter(Boolean));
+if (!FLAGS.has('fresh')) restore();
 applyI18n();
 try { R = new Renderer(glCanvas); } catch (e) { R = { ok: false }; console.error(e); }
+if (R.ok) {
+  R.onLost = () => setStatus(t('status.gpuLost'));
+  R.onRestore = () => { reuploadAll(); };
+}
+const video = createVideoTool({ t, addFiles, toast, download });
+const tour = createTour({
+  S, t, cur, addSamples, place, setMode, setOpen, preset, doExport, refresh, setSun, requestArcs, closeDialogs,
+  selectPhoto, exported: () => exported,
+  markSeen: () => { try { localStorage.setItem(STORE_TOUR, '1'); } catch (e) { /* 忽略 */ } },
+});
 bind();
 buildChips();
 requestArcs();
 refresh();
 if (!R.ok) toast(t('toast.noGL'), 12000);
+else if (FLAGS.has('tour') || (!tourSeen && !FLAGS.has('notour'))) setTimeout(() => tour.open(0), 500);
 // 自动测试 / 调试用的入口 (不是公开接口)
-window.__stitch = { S, refresh, place, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, get R() { return R; }, get exported() { return exported; } };
+window.__stitch = { S, refresh, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };

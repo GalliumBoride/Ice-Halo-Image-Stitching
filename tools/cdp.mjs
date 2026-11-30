@@ -20,6 +20,7 @@ const api = {
   async drag(x0, y0, x1, y1, button = 'left', steps = 12) { await this.mouse('mouseMoved', x0, y0, 'none'); await this.mouse('mousePressed', x0, y0, button); for (let i = 1; i <= steps; i++) await this.mouse('mouseMoved', x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps, button); await this.mouse('mouseReleased', x1, y1, button); await sleep(250); },
   async key(key, code, vk) { await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk }); await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk }); },
   async files(sel, paths) { const doc = await send('DOM.getDocument'); const q = await send('DOM.querySelector', { nodeId: doc.result.root.nodeId, selector: sel }); await send('DOM.setFileInputFiles', { nodeId: q.result.nodeId, files: paths }); },
+  async raw(method, params) { return send(method, params); },
   logs,
 };
 await api.size(1400, 860);

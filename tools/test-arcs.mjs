@@ -25,10 +25,10 @@ for (const h of [10, 20, 30]) {
 }
 for (const id of Object.keys(ARC_PRESETS)) {
   const t0 = performance.now(), lines = traceArcs(ARC_PRESETS[id], 20);
-  const pts = pointsOf(lines), ae = pts.map(aeOf);
-  const els = ae.map(a => a[1]), maxGap = Math.max(0, ...lines.map(l => { let g = 0; for (let i = 3; i < l.length; i += 3) g = Math.max(g, Math.acos(Math.min(1, l[i] * l[i - 3] + l[i + 1] * l[i - 2] + l[i + 2] * l[i - 1])) * R2D); return g; }));
+  const pts = pointsOf(lines), ae = pts.map(aeOf), mn = a => a.reduce((x, y) => Math.min(x, y), Infinity), mx = a => a.reduce((x, y) => Math.max(x, y), -Infinity);
+  const els = ae.map(a => a[1]), maxGap = [0, ...lines.map(l => { let g = 0; for (let i = 3; i < l.length; i += 3) g = Math.max(g, Math.acos(Math.min(1, l[i] * l[i - 3] + l[i + 1] * l[i - 2] + l[i + 2] * l[i - 1])) * R2D); return g; })].reduce((a, b) => Math.max(a, b));
   const sunDist = pts.map(p => Math.acos(Math.max(-1, Math.min(1, dot(p, dirAE(0, 20))))) * R2D);
-  console.log(`${id.padEnd(13)} ${String(lines.length).padStart(3)} lines ${String(pts.length).padStart(6)} pts  el ${Math.min(...els).toFixed(1)}…${Math.max(...els).toFixed(1)}  sun-dist ${Math.min(...sunDist).toFixed(2)}…${Math.max(...sunDist).toFixed(1)}  max step ${maxGap.toFixed(2)}°  ${(performance.now() - t0).toFixed(0)} ms`);
+  console.log(`${id.padEnd(13)} ${String(lines.length).padStart(3)} lines ${String(pts.length).padStart(6)} pts  el ${mn(els).toFixed(1)}…${mx(els).toFixed(1)}  sun-dist ${mn(sunDist).toFixed(2)}…${mx(sunDist).toFixed(1)}  max step ${maxGap.toFixed(2)}°  ${(performance.now() - t0).toFixed(0)} ms`);
 }
 // Parry: 各面对分别落在哪里 (h = 20°)
 for (const spec of ARC_PRESETS.parry) {

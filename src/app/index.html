@@ -31,9 +31,17 @@
       <svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.8 10h14.4M10 2.8c2.2 2.1 3.2 4.4 3.2 7.2s-1 5.1-3.2 7.2c-2.2-2.1-3.2-4.4-3.2-7.2s1-5.1 3.2-7.2z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
       <select id="selLang" data-i18n-aria="lang.aria" aria-label="Interface language"></select>
     </label>
+    <button class="btn ghost" id="btnTour" data-i18n-title="bar.tourTitle">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8.3 7.2l4.6 2.8-4.6 2.8z" fill="currentColor"/></svg>
+      <span class="hide-sm" data-i18n="bar.tour">Tutorial</span>
+    </button>
     <button class="btn ghost" id="btnHelp">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.9 8a2.2 2.2 0 114 1.2c-.6.8-1.8 1.1-1.8 2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10" cy="14" r=".95" fill="currentColor"/></svg>
       <span class="hide-sm" data-i18n="bar.help">How it works</span>
+    </button>
+    <button class="btn ghost" id="btnVideo" data-i18n-title="bar.videoTitle">
+      <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><rect x="2.8" y="4.5" width="14.4" height="11" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M6 4.5v11M14 4.5v11M2.8 8h3.2M2.8 12h3.2M14 8h3.2M14 12h3.2" stroke="currentColor" stroke-width="1.3"/></svg>
+      <span class="hide-sm" data-i18n="bar.video">Video frames</span>
     </button>
     <button class="btn ghost" id="btnOpen" data-i18n-title="bar.openTitle">
       <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><path d="M3 15.5V5.2a1 1 0 011-1h3.6l1.6 1.9H16a1 1 0 011 1v8.4a1 1 0 01-1 1H4a1 1 0 01-1-1z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
@@ -133,7 +141,7 @@
         </div>
         <div id="phPanel" hidden>
           <div class="ph-head">
-            <b id="phName"></b><span class="pill" id="phState"></span>
+            <b id="phName"></b><span class="pill" id="phState"></span><button class="btn small primary" id="btnUnplace2" hidden data-i18n="s3.unplaceShort">Adjust</button>
             <span class="grow"></span>
             <button class="icon-btn small" id="btnPrev" aria-label="Previous photo"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
             <span class="count" id="phCount"></span>
@@ -269,6 +277,7 @@
         <div class="seg dark" id="modeSeg" role="tablist"><button data-v="align" data-i18n="stage.align">Align photo</button><button data-v="pano" data-i18n="stage.pano">Panorama</button></div>
       </div>
       <div class="ov ov-tr">
+        <div class="seg dark mini" id="moveSeg" data-i18n-title="stage.moveTitle"><span class="seg-label" data-i18n="stage.move">Move</span><button data-v="sky" data-i18n="stage.moveSky">Sky</button><button data-v="screen" data-i18n="stage.moveScreen">Screen</button></div>
         <button class="chip dark" id="btnFit" data-i18n-title="stage.fitTitle">
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span data-i18n="stage.fit">Fit</span>
@@ -285,7 +294,11 @@
           <span id="pickSunText" data-i18n="s3.pickSun">Click the sun</span>
         </button>
         <button class="btn primary act" id="btnPlace"><span data-i18n="s3.place">Place on the sky</span><kbd>Enter</kbd></button>
-        <button class="chip dark" id="btnUnplace" hidden><span data-i18n="s3.unplace">Adjust this photo again</span></button>
+        <div class="placed-badge dark" id="placedBadge" hidden>
+          <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="#1f9d3a"/><path d="M4.6 8.3l2.2 2.2 4.6-4.9" fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span data-i18n="s3.placedBanner">Placed on the sky</span>
+        </div>
+        <button class="btn primary act" id="btnUnplace" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M11.2 2.6l2.2 2.2-7.6 7.6-2.9.7.7-2.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg><span data-i18n="s3.unplace">Adjust this photo again</span></button>
       </div>
       <div class="ov ov-br"><div class="readout dark" id="readout"></div></div>
 
@@ -338,7 +351,9 @@
       <h4 data-i18n="help.keys">While aligning</h4>
       <dl class="keys">
         <dt><kbd data-i18n="help.k1"></kbd></dt><dd data-i18n="help.k1d"></dd>
+        <dt><kbd data-i18n="help.k12"></kbd></dt><dd data-i18n="help.k12d"></dd>
         <dt><kbd data-i18n="help.k2"></kbd></dt><dd data-i18n="help.k2d"></dd>
+        <dt><kbd data-i18n="help.k13"></kbd></dt><dd data-i18n="help.k13d"></dd>
         <dt><kbd data-i18n="help.k3"></kbd></dt><dd data-i18n="help.k3d"></dd>
         <dt><kbd data-i18n="help.k4"></kbd></dt><dd data-i18n="help.k4d"></dd>
         <dt><kbd data-i18n="help.k5"></kbd></dt><dd data-i18n="help.k5d"></dd>
@@ -348,6 +363,7 @@
         <dt><kbd data-i18n="help.k9"></kbd></dt><dd data-i18n="help.k9d"></dd>
         <dt><kbd data-i18n="help.k10"></kbd></dt><dd data-i18n="help.k10d"></dd>
         <dt><kbd data-i18n="help.k11"></kbd></dt><dd data-i18n="help.k11d"></dd>
+        <dt><kbd data-i18n="help.k14"></kbd></dt><dd data-i18n="help.k14d"></dd>
       </dl>
       <h4 data-i18n="help.why">Why the photo cannot be dragged</h4>
       <p data-i18n="help.whyBody"></p>
@@ -355,6 +371,57 @@
   </div>
 </div>
 
+<!-- ================= 视频拆帧 ================= -->
+<div class="modal" id="dlgVideo" hidden>
+  <div class="dlg wide" role="dialog" aria-modal="true" aria-labelledby="vidTitle">
+    <header><h3 id="vidTitle" data-i18n="vid.title">Video frames</h3><span class="aside" id="vidMeta"></span><button class="icon-btn" id="btnCloseVid" data-i18n-aria="exp.close"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></header>
+    <div class="vid-grid">
+      <div class="vid-left">
+        <div class="vid-drop" id="vidDrop">
+          <p data-i18n="vid.drop">Drop a video here, or</p>
+          <button class="btn primary" id="btnVidPick" data-i18n="vid.pick">Choose a video</button>
+          <p class="note" data-i18n="vid.dropNote">Anything your browser can play (MP4 / H.264, WebM; MOV on most systems). The video stays on your computer.</p>
+        </div>
+        <video id="vidEl" controls muted playsinline preload="auto" hidden></video>
+      </div>
+      <div class="vid-right">
+        <p class="note" data-i18n="vid.intro">Cut a halo video into still frames. Then put them straight into this stitching, or save them to a folder.</p>
+        <div class="field">
+          <label for="vidFrom" data-i18n="vid.from">From</label>
+          <span class="numbox"><input type="number" id="vidFrom" min="0" step="0.1" value="0"><i>s</i></span>
+          <button class="btn small" id="vidFromNow" data-i18n="vid.now">Current time</button>
+        </div>
+        <div class="field">
+          <label for="vidTo" data-i18n="vid.to">To</label>
+          <span class="numbox"><input type="number" id="vidTo" min="0" step="0.1" value="0"><i>s</i></span>
+          <button class="btn small" id="vidToNow" data-i18n="vid.now">Current time</button>
+        </div>
+        <div class="field">
+          <label for="vidEvery" data-i18n="vid.every">One frame every</label>
+          <span class="numbox"><input type="number" id="vidEvery" min="0.04" step="0.1" value="1"><i>s</i></span>
+          <span class="unit" id="vidCount"></span>
+        </div>
+        <div class="field">
+          <label data-i18n="s5.format">Format</label>
+          <div class="seg mini" id="vidFmt"><button data-v="jpeg" class="on">JPEG</button><button data-v="png">PNG</button></div>
+        </div>
+        <div class="field">
+          <label for="vidPrefix" data-i18n="vid.prefix">File names</label>
+          <input type="text" id="vidPrefix" class="mono" spellcheck="false" autocomplete="off">
+        </div>
+        <p class="note" id="vidNameEg"></p>
+        <div class="vid-actions">
+          <button class="btn primary big" id="btnVidAdd" data-i18n="vid.add">Add frames to the stitching</button>
+          <button class="btn big" id="btnVidSave" data-i18n="vid.save">Save frames to a folder…</button>
+        </div>
+        <div class="vid-progress" id="vidProg" hidden><b><i id="vidBar"></i></b><span id="vidProgText"></span><button class="link" id="btnVidStop" data-i18n="vid.stop">Stop</button></div>
+        <p class="note" id="vidNote"></p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<input type="file" id="fileVideo" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" hidden>
 <input type="file" id="fileIn" accept="image/*" multiple hidden>
 <input type="file" id="fileProject" accept=".json,application/json" hidden>
 <script>/*__JS__*/</script>

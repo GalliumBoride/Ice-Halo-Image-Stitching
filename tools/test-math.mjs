@@ -1,5 +1,5 @@
 // 几何核心自检: 各镜头正反变换互逆、相机旋转约定、太阳位置.
-import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel } from '../src/app/geom.js';
+import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel, basis, camFromBasis, screenMove } from '../src/app/geom.js';
 import { sunPosition } from '../src/app/exif.js';
 
 let bad = 0;
@@ -42,6 +42,23 @@ check('FOV and 35 mm are inverse', f35FromFov(fovFrom35(28, 4 / 3), 4 / 3), 28, 
   aimAt(P, dirAE(0, 24), px[0], px[1], c => photoMap({ ...P, ...c }));
   check('aimAt recovers azimuth', P.az, -30, 1e-6);
   check('aimAt recovers elevation', P.el, 21, 1e-6);
+}
+{ // camFromBasis 是 basis 的反函数; 屏幕方式移动: 抓住的那一点正好落到鼠标处
+  let worstB = 0, worstS = 0;
+  for (let i = 0; i < 200; i++) {
+    const cam = { az: rnd() * 360 - 180, el: rnd() * 170 - 85, roll: rnd() * 360 - 180 }, B = basis(cam), back = camFromBasis({ az: 0 }, B.r, B.u, B.f);
+    const d = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
+    worstB = Math.max(worstB, d(back.az, cam.az), Math.abs(back.el - cam.el), d(back.roll, cam.roll));
+    for (const lens of ['linear', 'equalarea']) {
+      const c2 = { ...cam }, M = makeMap(lens, c2, 400, 300, 300), a = [300 + rnd() * 200, 200 + rnd() * 200], b = [a[0] + rnd() * 60 - 30, a[1] + rnd() * 60 - 30];
+      const grabbed = unproject(a[0], a[1], M);
+      if (!grabbed || !screenMove(c2, a, b, M)) continue;
+      const p = project(grabbed, makeMap(lens, c2, 400, 300, 300));
+      worstS = Math.max(worstS, Math.hypot(p[0] - b[0], p[1] - b[1]));
+    }
+  }
+  check('camFromBasis inverts basis (deg)', worstB, 0, 1e-9);
+  check('screen move: grabbed point lands under the pointer (px)', worstS, 0, 1e-7);
 }
 { // 太阳位置
   const a = sunPosition(Date.UTC(2026, 2, 20, 12, 7, 30), 0, 0);
