@@ -38,6 +38,8 @@ A **Tutorial** (top bar) walks through all of this with three sample photos; it 
 | Hold Q | hide the guide lines to compare |
 | S, Enter | click the sun, place on the sky |
 
+In the panorama view the wheel also zooms in (the export frame stays as it is) and left button + wheel changes the field of view; Space + drag or the middle button pans a zoomed picture. The − / + buttons at the top right zoom in both views, and the number between them (or 0) fits the window again.
+
 Dragging moves in one of two ways (switch at the top right of the picture): **Sky** changes only azimuth and elevation, so the horizon never tilts; **Screen** turns about the picture's own axes and keeps the grabbed point exactly under the pointer.
 
 ### On a phone or tablet
@@ -50,7 +52,7 @@ Touch screens are detected automatically, and the buttons, hints, help and tutor
 | Two fingers | move the guide lines freely |
 | Pinch | scale the guide lines (changes the field of view) |
 | Twist | rotate the guide lines |
-| Guides / Zoom switch | with Zoom, one finger pans and a pinch zooms in on the photo; nothing changes |
+| Guides / Zoom switch | with Zoom, one finger pans and a pinch zooms in on the photo or the panorama; nothing changes |
 | Panorama | one finger turns the view, two fingers move it, pinch changes the field of view, twist rotates |
 
 On a phone the align buttons sit in a bar under the picture, and Video frames, Open / Save project and the language are in the ⋯ menu. Add `#touch` or `#mouse` to the address to force either set of wording.

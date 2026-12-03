@@ -294,10 +294,11 @@
       </div>
       <div class="ov ov-tr">
         <div class="seg dark mini" id="moveSeg" data-i18n-title="stage.moveTitle"><span class="seg-label" data-i18n="stage.move">Move</span><button data-v="sky" data-i18n="stage.moveSky">Sky</button><button data-v="screen" data-i18n="stage.moveScreen">Screen</button></div>
-        <button class="chip dark" id="btnFit" data-i18n-title="stage.fitTitle">
-          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          <span data-i18n="stage.fit">Fit</span>
-        </button>
+        <div class="seg dark mini zoom-ctl" id="zoomCtl" hidden>
+          <button id="zoomOut" data-i18n-title="stage.zoomOut" data-i18n-aria="stage.zoomOut"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3.5 8h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+          <button id="zoomLevel" data-i18n-title="stage.fitTitle">1×</button>
+          <button id="zoomIn" data-i18n-title="stage.zoomIn" data-i18n-aria="stage.zoomIn"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+        </div>
         <button class="chip dark" id="btnGuides" aria-pressed="true" data-i18n-title="stage.guidesTitle">
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="8" cy="8" r="2" fill="currentColor"/></svg>
           <span data-i18n="stage.guides">Guides</span>

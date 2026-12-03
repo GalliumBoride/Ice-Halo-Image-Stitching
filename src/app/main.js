@@ -71,7 +71,8 @@ const S = {
   },
   photos: [], cur: -1, mode: 'align', lastLens: 'linear',
   view: { lens: 'equalarea', fov: 180, az: 0, el: 90, roll: 0 },
-  zoom: 1, panX: 0, panY: 0,
+  zoom: 1, panX: 0, panY: 0,              // 对齐视图的放大 / 平移 (只是看, 不改相机)
+  pz: { z: 1, x: 0, y: 0 },                // 全景视图的放大 / 平移 (只是看, 导出范围不变)
   aids: { opacity: 1, enhance: false, showPlaced: true, peek: false },
   tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky', touchTarget: 'guides', fovEdge: 'long',
   exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, lines: false, fmt: 'png', quality: 95 },
@@ -120,7 +121,12 @@ function frameRect(W = SW, H = SH, margin = 26) {
   const [aw, ah] = aspectOf(S.exp.aspect), sc = Math.max(1e-3, Math.min((W - 2 * margin) / aw, (H - 2 * margin) / ah));
   return [(W - aw * sc) / 2, (H - ah * sc) / 2, aw * sc, ah * sc];
 }
-const panoMap = () => viewMap(S.view, frameRect());
+/** 全景视图里导出画幅在屏幕上的位置: 放大 / 平移只改这个, 不改全景相机 (导出范围不变) */
+function panoFrame() {
+  const [x, y, w, h] = frameRect(), cx = SW / 2, cy = SH / 2, z = S.pz.z;
+  return [cx + (x - cx) * z + S.pz.x, cy + (y - cy) * z + S.pz.y, w * z, h * z];
+}
+const panoMap = () => viewMap(S.view, panoFrame());
 const curMap = () => (S.mode === 'align' && cur() ? alignMapFor(cur()) : panoMap());
 
 function exportDims() {
@@ -336,7 +342,7 @@ function draw() {
       g.moveTo(mouse[0], mouse[1] - 16); g.lineTo(mouse[0], mouse[1] - 4); g.moveTo(mouse[0], mouse[1] + 4); g.lineTo(mouse[0], mouse[1] + 16); g.stroke();
     }
   } else {
-    const [fx, fy, fw, fh] = frameRect();
+    const [fx, fy, fw, fh] = panoFrame();
     g.fillStyle = 'rgba(9,11,15,.62)';
     g.fillRect(0, 0, SW, fy); g.fillRect(0, fy + fh, SW, SH - fy - fh); g.fillRect(0, fy, fx, fh); g.fillRect(fx + fw, fy, SW - fx - fw, fh);
     if (showG) drawGuides(g, M, SW, SH, 1);
@@ -619,16 +625,23 @@ let drag = null;
 const pointers = new Map();
 let pinch = null, heldButtons = 0;
 const camNow = () => (S.mode === 'align' ? cur() : S.view);
-const mapForCam = cam => (S.mode === 'align' ? alignMapFor(cur(), cam) : viewMap({ ...S.view, ...cam }, frameRect()));
+const mapForCam = cam => (S.mode === 'align' ? alignMapFor(cur(), cam) : viewMap({ ...S.view, ...cam }, panoFrame()));
 function localXY(e) { const r = plot.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 function touchCam(cam) { if (S.mode === 'align') { cam.touched = true; if (cam.fovSrc === 'guess') cam.fovSrc = 'set'; } }
 function fovLimit(cam) { return LENS[cam.lens].fovMax; }
 function scaleFov(cam, factor) { cam.fov = clamp(cam.fov * factor, 5, fovLimit(cam)); }
+/** 放大 / 缩小 (以屏幕上的点 p 为不动点). 对齐视图: 0.3–32 倍; 全景视图: 1–64 倍 (1 = 导出画幅正好放得下) */
 function zoomAt(p, factor) {
-  const z0 = S.zoom, z1 = clamp(z0 * factor, 0.3, 32), cx = SW / 2, cy = SH / 2;
-  const qx = (p[0] - cx - S.panX) / z0, qy = (p[1] - cy - S.panY) / z0;
-  S.zoom = z1; S.panX = p[0] - cx - qx * z1; S.panY = p[1] - cy - qy * z1;
+  const pano = S.mode !== 'align', z0 = pano ? S.pz.z : S.zoom, z1 = clamp(z0 * factor, pano ? 1 : 0.3, pano ? 64 : 32), cx = SW / 2, cy = SH / 2;
+  const px = pano ? S.pz.x : S.panX, py = pano ? S.pz.y : S.panY;
+  const qx = (p[0] - cx - px) / z0, qy = (p[1] - cy - py) / z0, nx = p[0] - cx - qx * z1, ny = p[1] - cy - qy * z1;
+  if (pano) S.pz = { z: z1, x: z1 === 1 ? 0 : nx, y: z1 === 1 ? 0 : ny };
+  else { S.zoom = z1; S.panX = nx; S.panY = ny; }
 }
+function panBy(dx, dy) { if (S.mode === 'align') { S.panX += dx; S.panY += dy; } else if (S.pz.z > 1) { S.pz.x += dx; S.pz.y += dy; } }
+function resetZoom() { if (S.mode === 'align') { S.zoom = 1; S.panX = S.panY = 0; } else S.pz = { z: 1, x: 0, y: 0 }; }
+const zoomOf = () => (S.mode === 'align' ? S.zoom : S.pz.z);
+const isZoomed = () => (S.mode === 'align' ? S.zoom !== 1 || !!S.panX || !!S.panY : S.pz.z !== 1 || !!S.pz.x || !!S.pz.y);
 /** 这张照片已经放上天球: 不让改, 并让「重新调整」按钮闪一下 */
 function editable() {
   const P = cur();
@@ -662,7 +675,7 @@ function rollBy(cam, a, b, M) {
 }
 /** 当前按着的键 → 要做的事 */
 function actionOf(buttons, e) {
-  if (S.mode === 'align' && e.pointerType === 'touch' && S.touchTarget === 'view') return buttons ? 'pan' : null;
+  if (e.pointerType === 'touch' && S.touchTarget === 'view') return buttons ? 'pan' : null;
   if (S.mode === 'align') {
     if ((buttons & 4) || ((buttons & 1) && S.space)) return 'pan';
     if ((buttons & 3) === 3) return 'move';
@@ -670,6 +683,7 @@ function actionOf(buttons, e) {
     if (buttons & 1) return e.shiftKey ? 'roll' : (S.sun.locked ? 'move' : 'moveSun');
     return null;
   }
+  if ((buttons & 4) || ((buttons & 1) && S.space)) return 'pan';
   if ((buttons & 3) === 3) return 'move';
   if (buttons & 2) return 'roll';
   if (buttons & 1) return S.tool !== 'move' ? 'paint' : e.shiftKey ? 'roll' : 'move';
@@ -712,7 +726,7 @@ glCanvas.addEventListener('pointermove', e => {
   } else if (act === 'move') { moveBy(cam, a, p); touchCam(cam); }
   else if (act === 'moveSun') { moveSunBy(cam, a, p); touchCam(cam); }
   else if (act === 'roll') { rollBy(cam, a, p, curMap()); touchCam(cam); }
-  else if (act === 'pan') { S.panX += p[0] - a[0]; S.panY += p[1] - a[1]; }
+  else if (act === 'pan') panBy(p[0] - a[0], p[1] - a[1]);
   else if (act === 'paint') paint(a, p);
   drag.last = p;
   readout(p); refresh();
@@ -734,8 +748,8 @@ function pinchOf() {
 /** 双指: 对齐 (辅助线) 与全景 = 中点移动 + 捏合改视场 + 扭转旋转; 对齐 (放大) = 捏合放大 + 中点平移 */
 function twoFinger(g) {
   const p = pinch, cam = camNow(), k = g.d / p.d, dAng = wrap180((g.ang - p.ang) * R2D);
-  if (S.mode === 'align' && S.touchTarget === 'view') {
-    zoomAt(p.mid, k); S.panX += g.mid[0] - p.mid[0]; S.panY += g.mid[1] - p.mid[1];
+  if (S.touchTarget === 'view') {
+    zoomAt(p.mid, k); panBy(g.mid[0] - p.mid[0], g.mid[1] - p.mid[1]);
   } else if (S.mode === 'align' && cur().placed) {
     if (!p.blocked) editable();
     g.blocked = true;
@@ -760,7 +774,8 @@ glCanvas.addEventListener('wheel', e => {
       if (!editable()) return;
       scaleFov(P, Math.exp(dy * (left ? 0.0004 : 0.00005))); touchCam(P); save();
     } else zoomAt(p, Math.exp(-dy * 0.0016));
-  } else { scaleFov(S.view, Math.exp(dy * (e.shiftKey ? 0.00015 : 0.0009))); save(); }
+  } else if (left || e.shiftKey) { scaleFov(S.view, Math.exp(dy * (left ? 0.0009 : 0.00015))); save(); }
+  else zoomAt(p, Math.exp(-dy * 0.0016));
   readout(p); refresh();
 }, { passive: false });
 
@@ -799,7 +814,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === ']') nudge(() => { if (cam.lens !== 'equirect') cam.roll = wrap180(cam.roll + st); });
   else if (e.key === '-' || e.key === '_') nudge(() => scaleFov(cam, 1 + 0.001 * (e.shiftKey ? 10 : 1)));
   else if (e.key === '=' || e.key === '+') nudge(() => scaleFov(cam, 1 - 0.001 * (e.shiftKey ? 10 : 1)));
-  else if (e.key === '0' && S.mode === 'align') { S.zoom = 1; S.panX = S.panY = 0; refresh(); }
+  else if (e.key === '0') { resetZoom(); refresh(); }
   else if ((e.key === 's' || e.key === 'S') && S.mode === 'align') { if (editable()) { S.pickSun = !S.pickSun; refresh(); } }
   else if (e.key === 'Enter' && S.mode === 'align') { e.preventDefault(); place(); }
   else if (e.key === 'PageDown') { e.preventDefault(); go(1); }
@@ -991,8 +1006,8 @@ function hintHTML() {
   const P = cur(), K = (k, d) => `<span><kbd>${t(k)}</kbd>${t(d)}</span>`;
   if (!P) return '';
   if (IS_TOUCH) {
+    if (S.touchTarget === 'view') return K('k.f1', 'hint.pan') + K('k.pinch', 'hint.zoom');
     if (S.mode === 'align') {
-      if (S.touchTarget === 'view') return K('k.f1', 'hint.pan') + K('k.pinch', 'hint.zoom');
       if (P.placed) return `<span>${t('hint.fixedT')}</span>`;
       return (S.sun.locked ? K('k.f1', 'hint.move') : K('k.f1', 'hint.moveSun')) + K('k.f2', 'hint.move') + K('k.pinch', 'hint.fov') + K('k.twist', 'hint.roll');
     }
@@ -1004,8 +1019,8 @@ function hintHTML() {
     return (S.sun.locked ? K('k.drag', 'hint.move') : K('k.drag', 'hint.moveSun')) + K('k.lrdrag', 'hint.move') + K('k.rdrag', 'hint.roll')
       + K('k.lwheel', 'hint.fov') + K('k.wheel', 'hint.zoom') + K('k.q', 'hint.hide');
   }
-  if (S.tool !== 'move') return K('k.drag', S.tool === 'erase' ? 'hint.erase' : 'hint.restore') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.viewFov');
-  return K('k.drag', 'hint.dragView') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.viewFov');
+  if (S.tool !== 'move') return K('k.drag', S.tool === 'erase' ? 'hint.erase' : 'hint.restore') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.zoom') + K('k.lwheel', 'hint.viewFov') + K('k.space', 'hint.pan');
+  return K('k.drag', 'hint.dragView') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.zoom') + K('k.lwheel', 'hint.viewFov') + K('k.space', 'hint.pan');
 }
 function syncUI() {
   const P = cur(), n = S.photos.length, nPlaced = placedList().length, G = S.guides, align = S.mode === 'align';
@@ -1068,9 +1083,9 @@ function syncUI() {
     txt($('alignNote'), tx(P.placed ? 's3.notePlaced' : 's3.noteFree'));
   }
   // 画面右下角: 对齐时的两个主要动作
-  hid($('actions'), !(P && align));
-  if (P && align) {
-    hid($('btnPickSun'), P.placed); hid($('btnPlace'), P.placed); hid($('btnUnplace'), !P.placed); hid($('placedBadge'), !P.placed);
+  hid($('actions'), !(P && (align || IS_TOUCH)));
+  if (P) {
+    hid($('btnPickSun'), !align || P.placed); hid($('btnPlace'), !align || P.placed); hid($('btnUnplace'), !align || !P.placed); hid($('placedBadge'), !align || !P.placed);
     attr($('btnPickSun'), 'aria-pressed', String(S.pickSun));
   }
   hid($('btnUnplace2'), !(P && P.placed));
@@ -1110,7 +1125,8 @@ function syncUI() {
   // 画面
   for (const b of $('modeSeg').children) { cls(b, 'on', b.dataset.v === S.mode); if (b.dataset.v === 'pano') dis(b, !nPlaced); if (b.dataset.v === 'align') dis(b, !n); }
   hid($('empty'), n > 0);
-  hid($('btnFit'), !(align && P && (S.zoom !== 1 || S.panX || S.panY)));
+  hid($('zoomCtl'), !P);
+  txt($('zoomLevel'), `${zoomOf() >= 10 ? Math.round(zoomOf()) : +zoomOf().toFixed(1)}×`); cls($('zoomLevel'), 'on', isZoomed());
   hid($('btnGuides'), !n); attr($('btnGuides'), 'aria-pressed', String(G.show));
   const hints = hintHTML();
   html($('hints'), hints); if (IS_TOUCH) html($('touchHint'), hints);
@@ -1239,7 +1255,7 @@ function bind() {
   seg('modeSeg', v => setMode(v));
   seg('moveSeg', v => { S.moveMode = v; });
   seg('moveSeg2', v => { S.moveMode = v; });
-  seg('touchSeg', v => { S.touchTarget = v; if (v === 'guides') { S.zoom = 1; S.panX = S.panY = 0; } });
+  seg('touchSeg', v => { S.touchTarget = v; if (v === 'guides') resetZoom(); });
   const menu = $('moreMenu'), openMenu = on => { menu.hidden = !on; $('btnMore').setAttribute('aria-expanded', on); };
   $('btnMore').addEventListener('click', e => { e.stopPropagation(); openMenu(menu.hidden); });
   menu.addEventListener('click', e => {
@@ -1254,7 +1270,9 @@ function bind() {
   const placeActions = () => { const a = $('actions'), home = isPhone() ? $('stageBar') : plot; if (a.parentElement !== home) home.appendChild(a); refresh(); };
   phoneMQ.addEventListener('change', placeActions);
   placeActions();
-  $('btnFit').addEventListener('click', () => { S.zoom = 1; S.panX = S.panY = 0; refresh(); });
+  $('zoomLevel').addEventListener('click', () => { resetZoom(); refresh(); });
+  $('zoomIn').addEventListener('click', () => { zoomAt([SW / 2, SH / 2], 1.5); refresh(); });
+  $('zoomOut').addEventListener('click', () => { zoomAt([SW / 2, SH / 2], 1 / 1.5); refresh(); });
   $('btnGuides').addEventListener('click', () => { S.guides.show = !S.guides.show; refresh(); });
   let dragDepth = 0;
   plot.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; plot.classList.add('dropping'); });

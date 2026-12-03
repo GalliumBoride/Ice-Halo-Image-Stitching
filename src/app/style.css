@@ -257,6 +257,9 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .seg.dark button.on { background: var(--accent); color: var(--accent-ink); box-shadow: none; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 10px; font-size: 12.5px; white-space: nowrap; }
 .chip.dark { color: var(--d-ink-2); }
+.seg.dark.mini.zoom-ctl button { padding: 0 8px; min-width: 30px; justify-content: center; display: inline-flex; align-items: center; font-family: var(--mono); font-size: 12px; }
+.seg.dark.mini.zoom-ctl #zoomLevel { min-width: 42px; }
+.zoom-ctl #zoomLevel.on { color: #fff; }
 .chip.dark:hover { color: #fff; }
 .chip.dark[aria-pressed="true"] { color: #fff; }
 .chip.dark[aria-pressed="false"] svg { opacity: .45; }
