@@ -51,6 +51,19 @@ export function photoK(P) {
 }
 
 /**
+ * 照片的长边视场 ↔ 短边视场 (度). 同一个镜头公式 r = f·g(θ): 两条边的半长之比 = g(θ短/2) / g(θ长/2).
+ * ratio = 短边 / 长边 (≤ 1). 短边 → 长边时超出镜头能成像的范围返回 NaN (调用方夹到 fovMax).
+ */
+export function shortFovOf(lens, fovLong, ratio) {
+  const L = LENS[lens];
+  return 2 * L.gi(ratio * L.g(Math.min(fovLong / 2 * D2R, L.max))) * R2D;
+}
+export function longFovOf(lens, fovShort, ratio) {
+  const L = LENS[lens], t = L.gi(L.g(Math.min(fovShort / 2 * D2R, L.max)) / ratio);
+  return Number.isFinite(t) && t <= L.max + 1e-12 ? 2 * t * R2D : NaN;
+}
+
+/**
  * 画面映射 M = { lens, cam, B, cx, cy, K }: 画面像素 (x 右, y 下) ↔ 天空方向.
  * 鱼眼 / 线性: 离画面中心的距离 = K·g(θ);  等距柱状: K = 像素 / 弧度.
  */

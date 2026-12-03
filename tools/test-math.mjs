@@ -1,5 +1,5 @@
 // 几何核心自检: 各镜头正反变换互逆、相机旋转约定、太阳位置.
-import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel, basis, camFromBasis, screenMove } from '../src/app/geom.js';
+import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel, basis, camFromBasis, screenMove, shortFovOf, longFovOf, PHOTO_LENSES, R2D } from '../src/app/geom.js';
 import { sunPosition } from '../src/app/exif.js';
 
 let bad = 0;
@@ -69,5 +69,16 @@ check('FOV and 35 mm are inverse', f35FromFov(fovFrom35(28, 4 / 3), 4 / 3), 28, 
   check('winter solstice noon at 60N: 6.56 + refraction', c.elevation, 6.56 + 0.13, 0.08);
   check('noon azimuth is south', c.azimuth, 180, 1.5);
 }
+// 长边 ↔ 短边视场: 24 mm 全画幅 (36 × 24 mm) 长边 73.74°、短边 53.13°; 各镜头来回换算; 照片短边中点确实在短边视场的一半处
+check('24 mm full frame: short-edge FOV', shortFovOf('linear', 2 * Math.atan(18 / 24) * R2D, 2 / 3), 2 * Math.atan(12 / 24) * R2D, 1e-9);
+for (const lens of PHOTO_LENSES) for (const fov of [30, 90, 150]) {
+  if (fov > LENS[lens].fovMax) continue;
+  const s = shortFovOf(lens, fov, 0.75);
+  check(`${lens} ${fov}° long edge → short → long`, longFovOf(lens, s, 0.75), fov, 1e-9);
+  const P = { lens, fov, w: 4000, h: 3000, az: 0, el: 0, roll: 0 }, c = unproject(2000, 1500, photoMap(P)), e = unproject(2000, 0, photoMap(P));
+  check(`${lens} ${fov}°: short-edge midpoint is half the short-edge FOV from the centre`, Math.acos(Math.min(1, c[0] * e[0] + c[1] * e[1] + c[2] * e[2])) * R2D, s / 2, 1e-7);
+}
+check('equal-area 360° long edge, 4:3 → short edge', shortFovOf('equalarea', 360, 0.75), 4 * Math.asin(0.75) * R2D, 1e-9);
+check('short edge beyond what the lens can image → NaN', Number.isNaN(longFovOf('equalarea', 300, 0.75)) ? 1 : 0, 1, 0);
 console.log(bad ? `\n${bad} FAILED` : '\nall math checks passed');
 process.exit(bad ? 1 : 0);

@@ -127,6 +127,8 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .numbox input { border: 0; height: 28px; width: 64px; text-align: right; padding: 0 3px 0 6px; background: transparent; box-shadow: none !important; font-family: var(--mono); font-size: 12.5px; }
 .numbox i { font-style: normal; color: var(--ink-3); font-size: 12px; white-space: nowrap; }
 .numbox:has(input:disabled) { background: var(--sunk); }
+.fov-edge { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.fov-edge .seg.mini button { padding: 0 8px; }
 
 .switch { position: relative; display: flex; align-items: center; gap: 9px; cursor: pointer; user-select: none; min-height: 24px; }
 .switch input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
