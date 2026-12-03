@@ -6,7 +6,7 @@
 import {
   D2R, R2D, clamp, wrap180, dirAE, aeOf, dot, LENS, PHOTO_LENSES, VIEW_LENSES, photoK, makeMap, project, unproject,
   photoMap, aspectOf, viewMap, parhelionDaz, fovFrom35, f35FromFov, smallCircle, almucantar, meridian, aimAt, screenMove,
-  shortFovOf, longFovOf,
+  photoScale, fovOfScale, scaleOfFov, scaleRange, f35OfScale, scaleOfF35,
 } from './geom.js';
 import { Renderer } from './gl.js';
 import { ARC_PRESETS } from '../presets.js';
@@ -384,19 +384,36 @@ function makePhoto(name, source, ow, oh, ex, keep) {
   const P = {
     id: ++photoSeq, name, key: keyOf(name, ow, oh), w, h, ow, oh, tex: R.photoTexture(source), thumb: tc.toDataURL('image/jpeg', 0.82),
     lum: luminanceOf(lg.getImageData(0, 0, lc.width, lc.height)),
-    lens: S.lastLens, fov: 67, fovSrc: 'guess', f35: ex.f35 || null, az: 0, el: S.sun.alt, roll: 0,
+    lens: S.lastLens, scale: scaleOfFov(S.lastLens, 67), fovSrc: 'guess', f35: ex.f35 || null, az: 0, el: S.sun.alt, roll: 0,
     placed: false, visible: true, ev: 0, autoGain: 1, touched: false, mask: null, maskTex: null, masked: false, maskDirty: false, sunCalc: null,
     keep,                                         // 显卡上下文丢了以后重新上传纹理用: 原文件 (File / Blob) 或画布
   };
+  withFov(P);
   const sib = S.photos.find(q => q.w === w && q.h === h && q.f35 === P.f35 && (q.placed || q.touched));
-  if (sib) { P.lens = sib.lens; P.fov = sib.fov; P.fovSrc = sib.fovSrc === 'guess' ? 'set' : sib.fovSrc; }
-  else if (ex.f35) { P.fov = fovFrom35(ex.f35, aspect); P.fovSrc = 'exif'; }
+  if (sib) { P.lens = sib.lens; P.scale = sib.scale; P.fovSrc = sib.fovSrc === 'guess' ? 'set' : sib.fovSrc; }
+  else if (ex.f35) { P.scale = clampScale(P.lens, scaleOfF35(ex.f35, w, h)); P.fovSrc = 'exif'; }   // 等效焦距对任何镜头公式都成立 (不只是线性)
   const ref = cur();
   if (ref) { P.az = ref.az; P.el = ref.el; P.roll = ref.roll; }
   const utc = exifUtc(ex);
   if (utc && ex.lat != null) { const sp = sunPosition(utc, ex.lat, ex.lon); P.sunCalc = { el: Math.round(sp.elevation * 100) / 100, utc }; }
   return P;
 }
+
+/**
+ * 照片的 fov (长边视场) 由 scale 算出: 读 = 长边视场 (长边在像圈之外时 NaN), 写 = 按当前镜头换成 scale.
+ * 尺度只由 scale 决定, 与照片的分辨率无关, 也不被长边视场的上限卡住.
+ */
+function withFov(P) {
+  Object.defineProperty(P, 'fov', {
+    enumerable: true, configurable: true,
+    get() { return fovOfScale(this.lens, this.scale); },
+    set(v) { if (Number.isFinite(v)) this.scale = clampScale(this.lens, scaleOfFov(this.lens, v)); },
+  });
+  return P;
+}
+function clampScale(lens, s) { const [a, b] = scaleRange(lens); return clamp(s, a, b); }
+/** 照片某条边的视场 (度); 那条边在像圈之外 → NaN */
+function edgeFov(P, edge) { return fovOfScale(P.lens, P.scale * (edge === 'short' ? Math.min(P.w, P.h) / Math.max(P.w, P.h) : 1)); }
 
 async function decodeImage(file) {
   let bmp = await createImageBitmap(file);
@@ -431,7 +448,8 @@ function applySaved(P) {
   const sv = remembered[P.key];
   if (!sv) return false;
   if (LENS[sv.lens] && sv.lens !== 'equirect') P.lens = sv.lens;
-  for (const k of ['fov', 'az', 'el', 'roll', 'ev']) if (Number.isFinite(sv[k])) P[k] = sv[k];
+  if (Number.isFinite(sv.scale) && sv.scale > 0) P.scale = clampScale(P.lens, sv.scale); else if (Number.isFinite(sv.fov)) P.fov = sv.fov;
+  for (const k of ['az', 'el', 'roll', 'ev']) if (Number.isFinite(sv[k])) P[k] = sv[k];
   P.fovSrc = 'set'; P.touched = true; P.visible = sv.visible !== false;
   if (sv.mask) {
     const im = new Image();
@@ -514,7 +532,7 @@ function place() {
   let msg = t('toast.placed');
   if (!S.sun.locked) { S.sun.locked = true; msg += ' ' + t('toast.sunLocked'); setOpen('step2', false); }
   // 同一台相机、同样焦距的其它照片: 用这张校准过的视场
-  for (const q of S.photos) if (q !== P && !q.placed && !q.touched && q.w === P.w && q.h === P.h && q.f35 === P.f35) { q.fov = P.fov; q.lens = P.lens; if (q.fovSrc === 'guess') q.fovSrc = 'set'; }
+  for (const q of S.photos) if (q !== P && !q.placed && !q.touched && q.w === P.w && q.h === P.h && q.f35 === P.f35) { q.lens = P.lens; q.scale = P.scale; if (q.fovSrc === 'guess') q.fovSrc = 'set'; }
   const n = S.photos.length, order = S.photos.map((_, i) => (S.cur + 1 + i) % n), next = order.find(i => !S.photos[i].placed);
   scheduleGains();
   if (next !== undefined) {
@@ -629,7 +647,10 @@ const mapForCam = cam => (S.mode === 'align' ? alignMapFor(cur(), cam) : viewMap
 function localXY(e) { const r = plot.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 function touchCam(cam) { if (S.mode === 'align') { cam.touched = true; if (cam.fovSrc === 'guess') cam.fovSrc = 'set'; } }
 function fovLimit(cam) { return LENS[cam.lens].fovMax; }
-function scaleFov(cam, factor) { cam.fov = clamp(cam.fov * factor, 5, fovLimit(cam)); }
+function scaleFov(cam, factor) {
+  if (cam === S.view) cam.fov = clamp(cam.fov * factor, 5, fovLimit(cam));
+  else cam.scale = clampScale(cam.lens, cam.scale * factor);     // 照片: 天空相对照片整体缩放
+}
 /** 放大 / 缩小 (以屏幕上的点 p 为不动点). 对齐视图: 0.3–32 倍; 全景视图: 1–64 倍 (1 = 导出画幅正好放得下) */
 function zoomAt(p, factor) {
   const pano = S.mode !== 'align', z0 = pano ? S.pz.z : S.zoom, z1 = clamp(z0 * factor, pano ? 1 : 0.3, pano ? 64 : 32), cx = SW / 2, cy = SH / 2;
@@ -861,7 +882,7 @@ async function doExport() {
   const doc = describe({
     file, W, H, sunAlt: S.sun.alt, view: { ...S.view }, date: new Date(), blend: R.float ? S.exp.blend : 'over', feather: S.exp.feather,
     exposure: S.exp.exposure ? 'auto' : 'off', guides: S.exp.lines,
-    photos: list.map(p => ({ name: p.name, lens: p.lens, fov: p.fov, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
+    photos: list.map(p => ({ name: p.name, lens: p.lens, scale: p.scale, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
   }, lang() === 'en' ? 'en' : 'zh');
   if (exported && exported.url) URL.revokeObjectURL(exported.url);
   exported = { blob, name: file, text: doc.text, txtName: `${base}.txt`, url: URL.createObjectURL(blob) };
@@ -880,7 +901,7 @@ function closeDialogs() { $('dlgExport').hidden = true; $('dlgHelp').hidden = tr
 // ---------------------------------------------------------------- 保存 / 项目文件
 function photoRecord(p, withMask) {
   return {
-    name: p.name, width: p.ow, height: p.oh, lens: p.lens, fov: +p.fov.toFixed(4), az: +p.az.toFixed(4), el: +p.el.toFixed(4), roll: +p.roll.toFixed(4),
+    name: p.name, width: p.ow, height: p.oh, lens: p.lens, scale: +p.scale.toPrecision(10), fov: Number.isFinite(p.fov) ? +p.fov.toFixed(4) : undefined, az: +p.az.toFixed(4), el: +p.el.toFixed(4), roll: +p.roll.toFixed(4),
     placed: p.placed, visible: p.visible, ev: p.ev, sunAlt: S.sun.alt,
     mask: withMask && p.masked && p.mask ? p.mask.canvas.toDataURL('image/png') : undefined,
   };
@@ -1070,15 +1091,19 @@ function syncUI() {
     txt($('phCount'), `${S.cur + 1} / ${n}`);
     dis($('btnPrev'), n < 2); dis($('btnNext'), n < 2);
     // 视场框: 相机里存的是长边视场; 选「短边」时按镜头公式换算显示
-    const edgeShort = S.fovEdge === 'short', ratio = Math.min(P.w, P.h) / Math.max(P.w, P.h);
-    val($('phLens'), P.lens); val($('phFov'), (edgeShort ? shortFovOf(P.lens, P.fov, ratio) : P.fov).toFixed(2));
-    attr($('phFov'), 'max', String(+(edgeShort ? shortFovOf(P.lens, LENS[P.lens].fovMax, ratio) : LENS[P.lens].fovMax).toFixed(2)));
+    const ef = edgeFov(P, S.fovEdge);
+    val($('phLens'), P.lens); val($('phFov'), Number.isFinite(ef) ? ef.toFixed(2) : '');
+    attr($('phFov'), 'max', String(LENS[P.lens].fovMax));
+    attr($('phFov'), 'placeholder', Number.isFinite(ef) ? '' : t('s3.beyondPh'));
     for (const b of $('fovEdgeSeg').children) { cls(b, 'on', b.dataset.v === S.fovEdge); dis(b, false); } val($('phAz'), P.az.toFixed(2)); val($('phEl'), P.el.toFixed(2)); val($('phRoll'), P.roll.toFixed(2));
     const fixed = P.placed || !align;
     for (const id of ['phLens', 'phFov', 'phAz', 'phEl', 'phRoll']) dis($(id), fixed);
     hid($('btnResetPose'), fixed);
-    const mm = P.lens === 'linear' ? Math.round(f35FromFov(P.fov, Math.max(P.w, P.h) / Math.min(P.w, P.h))) : null;
-    txt($('phFovNote'), mm ? t(P.fovSrc === 'exif' ? 's3.fovExif' : P.fovSrc === 'guess' ? 's3.fovGuess' : 's3.fovSet', { mm }) : '');
+    // 等效焦距 (对所有镜头都成立); 这条边在像圈之外时说明一下, 并给出像圈直径占长边多少
+    const mm = Math.round(f35OfScale(P.scale, P.w, P.h) * 10) / 10, L = LENS[P.lens];
+    const circ = P.lens === 'linear' ? NaN : L.g(Math.PI / 2) / P.scale;    // 180° 圆 (镜头对着天顶时就是地平圈) 的直径 / 长边
+    txt($('phFovNote'), Number.isFinite(ef) ? t(P.fovSrc === 'exif' ? 's3.fovExif' : P.fovSrc === 'guess' ? 's3.fovGuess' : 's3.fovSet', { mm: mm >= 10 ? Math.round(mm) : mm })
+      : t('s3.beyond', { pct: Math.round(circ * 100), mm: mm >= 10 ? Math.round(mm) : mm }));
     val($('phOp'), S.aids.opacity); chk($('swEnh'), S.aids.enhance); chk($('swPlaced'), S.aids.showPlaced);
     txt($('alignNote'), tx(P.placed ? 's3.notePlaced' : 's3.noteFree'));
   }
@@ -1200,14 +1225,20 @@ function bind() {
   $('fileIn').addEventListener('change', e => { addFiles(e.target.files); e.target.value = ''; });
   $('btnPrev').addEventListener('click', () => go(-1));
   $('btnNext').addEventListener('click', () => go(1));
-  $('phLens').addEventListener('change', e => { const P = cur(); if (!P || P.placed) return; P.lens = e.target.value; S.lastLens = P.lens; P.fov = Math.min(P.fov, LENS[P.lens].fovMax); touchCam(P); save(); refresh(); });
+  $('phLens').addEventListener('change', e => {
+    const P = cur(); if (!P || P.placed) return;
+    const f = P.fov;                                        // 换镜头前的长边视场
+    P.lens = e.target.value; S.lastLens = P.lens;
+    if (Number.isFinite(f)) P.fov = Math.min(f, LENS[P.lens].fovMax); else P.scale = clampScale(P.lens, P.scale);
+    touchCam(P); save(); refresh();
+  });
   const num = (id, fn) => $(id).addEventListener('input', e => { const v = parseFloat(e.target.value); if (Number.isFinite(v) && cur()) { fn(v); save(); refresh(); } });
   num('phFov', v => {
     const P = cur(); if (P.placed) return;
-    const L = LENS[P.lens], ratio = Math.min(P.w, P.h) / Math.max(P.w, P.h);
-    // 填的是短边视场: 换算成长边 (超出镜头能成像的范围就取上限)
-    const long = S.fovEdge === 'short' ? longFovOf(P.lens, v, ratio) : v;
-    P.fov = clamp(Number.isFinite(long) ? long : L.fovMax, 5, L.fovMax); touchCam(P);
+    const ratio = Math.min(P.w, P.h) / Math.max(P.w, P.h);
+    // 填的是哪条边的视场, 就让那条边对上; 另一条边可以在像圈之外
+    const s = scaleOfFov(P.lens, clamp(v, 1, LENS[P.lens].fovMax));
+    P.scale = clampScale(P.lens, S.fovEdge === 'short' ? s / ratio : s); touchCam(P);
   });
   $('fovEdgeSeg').addEventListener('click', e => { const b = e.target.closest('button'); if (b && b.dataset.v) { S.fovEdge = b.dataset.v; cache.delete($('phFov')); save(); refresh(); } });
   num('phAz', v => { const P = cur(); if (P.placed) return; P.az = wrap180(v); touchCam(P); });

@@ -2,7 +2,14 @@
 // 说清楚这张全景图是什么投影、画面里哪儿是太阳和天顶、怎么从像素量角度、怎么在模拟软件里对上它, 以及每张照片是怎么放的.
 // 每行不超过约 76 个字符宽, 用记事本或窄窗口看也不会折行错位.
 
-import { LENS, D2R, R2D, viewMap, project, dirAE, f35FromFov, wrap180, shortFovOf } from './geom.js';
+import { LENS, D2R, R2D, viewMap, project, dirAE, wrap180, fovOfScale, f35OfScale } from './geom.js';
+
+/** 照片两条边的视场 (边在像圈之外为 NaN) 和等效焦距 */
+function photoLens(p) {
+  const ratio = Math.min(p.w, p.h) / Math.max(p.w, p.h);
+  return { long: fovOfScale(p.lens, p.scale), short: fovOfScale(p.lens, p.scale * ratio), mm: f35OfScale(p.scale, p.w, p.h) };
+}
+const mmText = mm => (mm >= 10 ? String(Math.round(mm)) : mm.toFixed(1));
 
 const LENS_NAME = {
   en: { linear: 'rectilinear (ordinary lens, straight lines stay straight)', equidist: 'equidistant fisheye', equalarea: 'equal-area fisheye', stereo: 'stereographic fisheye', ortho: 'orthographic fisheye', equirect: 'equirectangular (longitude–latitude map)' },
@@ -93,14 +100,15 @@ export function describe(info, lang = 'en') {
     line(`  画面尺寸    ${W} × ${H}`);
     head('每张照片是怎么放的');
     info.photos.forEach((p, i) => {
-      const a = Math.max(p.w, p.h) / Math.min(p.w, p.h);
       line(`  ${i + 1}. ${p.name}`);
-      line(`     镜头: ${LENS_SHORT.zh[p.lens]}, 长边视场 ${f1(p.fov)}°, 短边视场 ${f1(shortFovOf(p.lens, p.fov, 1 / a))}°${p.lens === 'linear' ? ` (约等效 ${Math.round(f35FromFov(p.fov, a))} mm)` : ''}`);
+      const pl = photoLens(p), fz = v => (Number.isFinite(v) ? `${f1(v)}°` : '超出像圈');
+      line(`     镜头: ${LENS_SHORT.zh[p.lens]}, 长边视场 ${fz(pl.long)}, 短边视场 ${fz(pl.short)} (约等效 ${mmText(pl.mm)} mm)`);
       line(`     相机对着: ${side(p.az)}, 高度 ${f1(p.el)}°`);
       line(`     旋转 ${f1(p.roll)}°, 亮度 ${evText(p)}${p.masked ? ', 有擦除' : ''}`);
     });
     line();
-    line('  长边 / 短边视场: 沿照片较长 / 较短的那条边能看到多少度。');
+    line('  长边 / 短边视场: 沿照片较长 / 较短的那条边能看到多少度。「超出像圈」= 这条边伸到了鱼眼成像的圆以外。');
+    line('  等效焦距: 换算到 35 mm 全画幅 (对角线 43.3 mm) 的焦距, 对鱼眼也适用。');
     line('  旋转: 正值表示照片里的景物相对水平顺时针歪了这么多度。');
     line('  亮度: 拼接时这张照片被调亮 (+) 或调暗 (−) 了多少档。');
     head('拼接方式');
@@ -171,15 +179,18 @@ export function describe(info, lang = 'en') {
     line(`  Image size         ${W} × ${H}`);
     head('How each photo was placed');
     info.photos.forEach((p, i) => {
-      const a = Math.max(p.w, p.h) / Math.min(p.w, p.h);
       line(`  ${i + 1}. ${p.name}`);
-      line(`     lens: ${LENS_SHORT.en[p.lens]}, field of view ${f1(p.fov)}° long edge, ${f1(shortFovOf(p.lens, p.fov, 1 / a))}° short edge${p.lens === 'linear' ? ` (about ${Math.round(f35FromFov(p.fov, a))} mm equivalent)` : ''}`);
+      const pl = photoLens(p), fz = v => (Number.isFinite(v) ? `${f1(v)}°` : 'past the image circle');
+      line(`     lens: ${LENS_SHORT.en[p.lens]}, field of view ${fz(pl.long)} long edge, ${fz(pl.short)} short edge (about ${mmText(pl.mm)} mm equivalent)`);
       line(`     camera aims: ${side(p.az)}, elevation ${f1(p.el)}°`);
       line(`     rotation ${f1(p.roll)}°, brightness ${evText(p)}${p.masked ? ', partly erased' : ''}`);
     });
     line();
     line('  Field of view, long / short edge: the angle seen along the longer /');
-    line('  shorter side of the photo.');
+    line('  shorter side of the photo. "Past the image circle": that side reaches');
+    line('  beyond the round image of a fisheye lens.');
+    line('  Equivalent focal length: converted to 35 mm full frame (43.3 mm');
+    line('  diagonal); it applies to fisheye lenses too.');
     line('  Rotation: positive means the scene in the photo is tilted that many');
     line('  degrees clockwise from level.');
     line('  Brightness: how many stops the photo was brightened (+) or darkened');

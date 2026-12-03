@@ -76,6 +76,8 @@ export default {
     's3.lens': 'Lens',
     's3.fov': 'Field of view',
     's3.edgeLong': 'long edge',
+    's3.beyond': 'This edge reaches past what the lens can image. The 180° circle is {pct}% of the long edge (≈ {mm} mm lens). Switch to the other edge, or scale with left button + wheel.',
+    's3.beyondPh': 'past circle',
     's3.edgeShort': 'short edge',
     's3.edgeTitle': 'Measure the field of view along the long or the short side of the photo',
     's3.fovExif': '≈ {mm} mm lens · read from the photo',

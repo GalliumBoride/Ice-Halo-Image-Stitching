@@ -76,6 +76,8 @@ export default {
     's3.lens': '镜头',
     's3.fov': '视场',
     's3.edgeLong': '长边',
+    's3.beyond': '这条边超出了镜头能成像的范围。180° 圆的直径是长边的 {pct}% (约等效 {mm} mm)。改按另一条边填, 或者用左键 + 滚轮缩放。',
+    's3.beyondPh': '像圈外',
     's3.edgeShort': '短边',
     's3.edgeTitle': '视场按照片的长边还是短边量',
     's3.fovExif': '≈ 等效 {mm} mm · 读自照片',

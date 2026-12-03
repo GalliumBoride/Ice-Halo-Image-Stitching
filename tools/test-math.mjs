@@ -1,5 +1,5 @@
 // 几何核心自检: 各镜头正反变换互逆、相机旋转约定、太阳位置.
-import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel, basis, camFromBasis, screenMove, shortFovOf, longFovOf, PHOTO_LENSES, R2D } from '../src/app/geom.js';
+import { LENS, makeMap, project, unproject, dirAE, aeOf, parhelionDaz, fovFrom35, f35FromFov, aimAt, photoMap, photoPixel, basis, camFromBasis, screenMove, shortFovOf, longFovOf, PHOTO_LENSES, R2D, fovOfScale, scaleOfFov, scaleRange, f35OfScale, scaleOfF35, photoK } from '../src/app/geom.js';
 import { sunPosition } from '../src/app/exif.js';
 
 let bad = 0;
@@ -80,5 +80,22 @@ for (const lens of PHOTO_LENSES) for (const fov of [30, 90, 150]) {
 }
 check('equal-area 360° long edge, 4:3 → short edge', shortFovOf('equalarea', 360, 0.75), 4 * Math.asin(0.75) * R2D, 1e-9);
 check('short edge beyond what the lens can image → NaN', Number.isNaN(longFovOf('equalarea', 300, 0.75)) ? 1 : 0, 1, 0);
+// 尺度 scale (长边半长 / 焦距): 不被长边视场的上限卡住. 16:9 全天鱼眼 (等面积, 180° 圆正好占满短边): 长边在像圈外
+{
+  const s = scaleOfFov('equalarea', 180) / (9 / 16);                    // 短边 180° → 长边端点的 g
+  check('16:9 all-sky frame: scale beyond the equal-area limit (g ≤ 2)', s, 2 * Math.sin(Math.PI / 4) * 16 / 9, 1e-12);
+  check('16:9 all-sky frame: long edge has no field of view', Number.isNaN(fovOfScale('equalarea', s)) ? 1 : 0, 1, 0);
+  check('16:9 all-sky frame: short edge back to 180°', fovOfScale('equalarea', s * 9 / 16), 180, 1e-9);
+  check('scale range lets it through', s < scaleRange('equalarea')[1] ? 1 : 0, 1, 0);
+  // 照片投影: 短边中点 = 地平 (离中心 90°), 像圈外的角落反投影不出方向
+  const P = { lens: 'equalarea', scale: s, w: 1600, h: 900, az: 0, el: 90, roll: 0 }, M = photoMap(P);
+  const c = unproject(800, 450, M), e = unproject(800, 0, M);
+  check('16:9 all-sky frame: short-edge midpoint is 90° from the centre', Math.acos(Math.min(1, c[0] * e[0] + c[1] * e[1] + c[2] * e[2])) * R2D, 90, 1e-7);
+  check('16:9 all-sky frame: a corner outside the circle maps to no direction', unproject(0, 0, M) ? 0 : 1, 1, 0);
+  check('photoK uses the scale', photoK(P), 800 / s, 1e-9);
+}
+// 等效焦距 ↔ scale: 线性镜头下与旧的 35 mm 公式一致; 来回换算
+check('35 mm focal length → scale agrees with the rectilinear formula, 3:2', scaleOfF35(24, 3000, 2000), Math.tan(fovFrom35(24, 1.5) / 2 * Math.PI / 180), 1e-12);
+check('scale ↔ 35 mm focal length round trip', f35OfScale(scaleOfF35(8, 1600, 900), 1600, 900), 8, 1e-12);
 console.log(bad ? `\n${bad} FAILED` : '\nall math checks passed');
 process.exit(bad ? 1 : 0);

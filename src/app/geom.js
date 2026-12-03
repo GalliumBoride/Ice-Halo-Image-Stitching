@@ -44,11 +44,36 @@ export const LENS = {
 export const PHOTO_LENSES = ['linear', 'equidist', 'equalarea', 'stereo', 'ortho'];
 export const VIEW_LENSES = ['equalarea', 'equidist', 'stereo', 'linear', 'equirect'];
 
-/** 照片相机的焦距 (像素): 长边视场 fov 对应长边的一半 */
-export function photoK(P) {
+/**
+ * 照片的尺度 scale = 长边的一半 / 焦距 (镜头公式 r = f·g(θ) 里长边端点的 g). 与分辨率无关, 也没有上限:
+ * 鱼眼的像圈比画面小时 (如 16:9 的全天相机画面, 圆只占满短边), 长边端点在像圈之外, scale > g(最大角), 长边视场无定义.
+ * 照片对象存 scale; 旧数据只有长边视场 fov 时由它换算.
+ */
+export function photoScale(P) {
+  if (Number.isFinite(P.scale) && P.scale > 0) return P.scale;
   const L = LENS[P.lens];
-  return (Math.max(P.w, P.h) / 2) / L.g(Math.min(P.fov / 2 * D2R, L.max));
+  return L.g(Math.min(P.fov / 2 * D2R, L.max));
 }
+/** 照片相机的焦距 (像素) */
+export function photoK(P) { return (Math.max(P.w, P.h) / 2) / photoScale(P); }
+/** scale (或某条边的 scale) → 那条边的视场 (度); 边在像圈之外 → NaN */
+export function fovOfScale(lens, s) {
+  const L = LENS[lens], t = L.gi(s);
+  return Number.isFinite(t) && t <= L.max + 1e-12 ? 2 * t * R2D : NaN;
+}
+/** 视场 (度) → scale */
+export function scaleOfFov(lens, fov) { const L = LENS[lens]; return L.g(Math.min(fov / 2 * D2R, L.max)); }
+/**
+ * scale 的范围: 下限 = 长边视场 5°; 上限: 线性镜头 = 长边视场上限 (没有像圈);
+ * 鱼眼 = 像圈直径缩到长边的 1/8 (像圈 = 镜头能成像的最大角 / 视场上限对应的圆).
+ */
+export function scaleRange(lens) {
+  const L = LENS[lens], edge = L.g(Math.min(L.fovMax / 2 * D2R, L.max));
+  return [L.g(2.5 * D2R), lens === 'linear' ? edge : 8 * edge];
+}
+/** 35 mm 等效焦距 (mm) ↔ scale: 等效焦距按照片对角线 = 43.27 mm 换算, 对所有镜头公式都成立 */
+export function f35OfScale(s, w, h) { return 43.2666 * (Math.max(w, h) / 2) / (s * Math.hypot(w, h)); }
+export function scaleOfF35(f35, w, h) { return 43.2666 * (Math.max(w, h) / 2) / (f35 * Math.hypot(w, h)); }
 
 /**
  * 照片的长边视场 ↔ 短边视场 (度). 同一个镜头公式 r = f·g(θ): 两条边的半长之比 = g(θ短/2) / g(θ长/2).
