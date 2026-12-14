@@ -3,6 +3,7 @@
 //   没有浮点渲染目标的设备退回 8 位、只做覆盖.
 
 import { LENS, photoK, basis } from './geom.js';
+const ONE3 = [1, 1, 1];
 
 const VS = `#version 300 es
 in vec2 aPos;
@@ -42,6 +43,7 @@ uniform int uVLens; uniform float uVK; uniform vec2 uVC; uniform vec3 uVR, uVU, 
 uniform int uPLens; uniform float uPK; uniform vec2 uPSize; uniform vec3 uPR, uPU, uPF;
 uniform sampler2D uTex, uMask;
 uniform float uGain, uAlpha, uFeather, uEnh, uLinear;
+uniform vec3 uTint;                 // 白平衡 (红, 绿, 蓝)
 uniform int uMode;                  // 0 覆盖, 1 羽化累加
 layout(location = 0) out vec4 o0;
 layout(location = 1) out vec4 o1;
@@ -85,7 +87,7 @@ void main() {
     c = clamp((c - 0.5) * (1.0 + 1.1 * uEnh) + 0.5, 0.0, 1.0);
   }
   if (uLinear > 0.5) c = toLin(c);
-  c *= uGain;
+  c *= uGain * uTint;
   if (uMode == 0) {
     o0 = vec4(c * m, m);
     o1 = vec4(0.0);
@@ -270,6 +272,7 @@ export class Renderer {
       gl.uniform2f(u.uPSize, P.w, P.h);
       gl.uniform3fv(u.uPR, B.r); gl.uniform3fv(u.uPU, B.u); gl.uniform3fv(u.uPF, B.f);
       gl.uniform1f(u.uGain, ly.gain === undefined ? 1 : ly.gain);
+      gl.uniform3fv(u.uTint, ly.tint || ONE3);
       gl.uniform1f(u.uAlpha, ly.alpha === undefined ? 1 : ly.alpha);
       gl.uniform1f(u.uEnh, ly.enh || 0);
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, P.tex);

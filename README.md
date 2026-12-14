@@ -71,7 +71,13 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 - Sun elevation from the photo's time and GPS (NOAA solar position, with refraction).
 - Guide lines: circular halos of any radius, parhelia, 120° parhelia, anthelion, subsun, subparhelia, 120° subparhelia, parhelic and subparhelic circles, horizon, elevation circles, azimuth lines; tangent/circumscribed, circumzenithal, circumhorizontal, supralateral, infralateral, Parry and Lowitz arcs; the helic, subhelic and subanthelic arcs, the Wegener and Tricker anthelic arcs and the four Tape arcs (ray paths 1-4, 1-5, 4-1, 5-1 in Parry crystals); plus any custom light path. Paths whose whole set of orientations collapses onto one curve (subhelic, Tricker) are drawn as that curve, up to its exact end points. An arc that cannot form at the current sun elevation is marked.
 - **Video frames**: cut a halo video into stills (every N seconds, over a chosen range) and add them straight to the stitching, or save them to a folder (a .zip download where the browser cannot write folders).
-- Blending: feathered or overwrite. Exposure matching compares brightness only where photos overlap, so the photo with the sun in it is not wrongly darkened.
+- **Video auto-align** (on by default): you fit **one** frame by hand, the one with the sun and its halo. That frame fixes the lens, the sun elevation and where the camera points. The other frames are then placed automatically by following how the camera turned from frame to frame; nothing else is guessed.
+  - Works for a video shot in one go without zooming, with something in the picture that does not move against the sky: the halos themselves or distant scenery. Stabilised video is fine (the picture is matched, not the gyro data).
+  - A video that was cut: frames after a cut cannot be followed from the frame you fitted. They stay unplaced; fit one of them and that part follows at once.
+  - Logos and captions that stay fixed on the picture are found, ignored for the matching, and erased from the frames (the Restore tool brings them back).
+  - Accuracy: on a synthetic sky with exactly known camera directions, 640-px frames, the worst frame is 0.13° off after turning 172° (median 0.05°). On a real 28 s broadcast clip (two shots, 224° and 247° of turning) the frames agree with an independent per-frame solution to 0.14° (median), 0.3° at worst within a shot, 0.9° in the first frames after a dissolve. Nearby objects (trees, people) show parallax and will not line up; the sky does.
+  - How: between the frames to stitch, smaller frames about 0.25 s apart are taken (640 px). Each pair of frames differs by a rotation only, found by maximising the correlation of band-passed brightness and red/blue ratio (`src/vid/register.js`). Neighbouring frames move too little to be trusted on their own (anything fixed on the picture pulls the result towards "no motion"), so the main constraints are direct matches between frames 0.18 and 0.36 of the field of view apart; all of them are solved together with the hand-fitted frames held fixed (`src/vid/graph.js`). Takes about 10 s for a 30 s video.
+- Blending: feathered or overwrite. Exposure matching compares brightness only where photos overlap, so the photo with the sun in it is not wrongly darkened. White-balance matching does the same for the colour cast (red, green and blue separately), for video frames and phone photos shot with automatic white balance.
 - Per-photo brightness, stacking order and an erase/restore brush.
 - Export up to 8192 px (PNG or JPEG), optionally with the guide lines drawn in.
 - **The exported description** says in words what projection the panorama uses, where the sun, zenith and horizon are in pixels, how to measure an angle on it, which values to enter in a halo simulator to match it, and how each photo was placed.
@@ -83,13 +89,13 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 ```
 npm install
 npm run build      # src/ → dist/IceHaloImageStitching.html and docs/index.html
-npm test           # geometry, sun position and halo-arc checks (incl. no broken arcs)
+npm test           # geometry, sun position, halo-arc checks (incl. no broken arcs) and video auto-align on a synthetic sky
 npm run bake       # recompute the stored arcs with the engine (several minutes; only after changing the engine or the presets)
 npm run test:baked # stored arcs vs. the engine at random sun elevations
 npm run serve      # optional local preview
 ```
 
-`tools/steps-flow.mjs`, `tools/steps-v2.mjs` and `tools/steps-phone.mjs` (390 × 844 with real touch events) drive the built page in headless Chrome (`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`): the whole workflow with three synthetic photos whose true cameras are known, every drag and wheel gesture, video frames and the full tutorial. Add `#fresh,notour` to the page address to start without the saved state or the tutorial.
+`tools/steps-flow.mjs`, `tools/steps-v2.mjs` and `tools/steps-phone.mjs` (390 × 844 with real touch events) drive the built page in headless Chrome (`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`): the whole workflow with three synthetic photos whose true cameras are known, every drag and wheel gesture, video frames and the full tutorial. `tools/steps-video-auto.mjs` runs the video auto-align in the page on a real video of your own (`VIDEO=<path> node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs`); `BIG=1 node tools/test-vid.mjs` repeats the synthetic-sky check at the 640-px size the page uses. Add `#fresh,notour` to the page address to start without the saved state or the tutorial.
 
 ## Notes
 

@@ -363,6 +363,13 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .vid-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .vid-progress b { flex: 1; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; border: 1px solid var(--line); }
 .vid-progress b i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .15s; }
+/* 视频自动对齐的进度 (画面正中偏下) */
+.auto-bar { position: absolute; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 4; display: flex; align-items: center; gap: 12px; width: min(460px, calc(100% - 32px)); padding: 10px 14px; border-radius: 10px; font-size: 13px; font-variant-numeric: tabular-nums; background: rgba(17, 21, 28, .88); color: #eef2f7; border: 1px solid rgba(255, 255, 255, .14); box-shadow: 0 6px 24px rgba(0, 0, 0, .4); backdrop-filter: blur(6px); }
+.auto-bar[hidden] { display: none; }
+.auto-bar span { white-space: nowrap; }
+.auto-bar b { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .16); overflow: hidden; }
+.auto-bar b i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.auto-bar .link { color: #cbd5e1; align-self: center; }
 
 /* ============================================================ 新手教程: 圈出一样东西 (其余变暗, 不挡点击), 旁边一张卡片 */
 .tour { position: fixed; inset: 0; z-index: 90; pointer-events: none; }

@@ -12,14 +12,15 @@ import { Renderer } from './gl.js';
 import { ARC_PRESETS } from '../presets.js';
 import { bakedTable } from '../baked.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
-import { computeGains, luminanceOf } from './gains.js';
+import { computeMatch, luminanceOf } from './gains.js';
 import { describe } from './describe.js';
 import { t, tMap, setLang, detectLang, applyI18n, LANGS, lang, has } from './i18n.js';
 import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
 import { createTour } from './tour.js';
 import { createVideoTool } from './video.js';
+import { createAuto } from './auto.js';
 
-/* global WORKER_SRC, BAKED_INDEX, BAKED_B64 */
+/* global WORKER_SRC, VID_WORKER_SRC, BAKED_INDEX, BAKED_B64 */
 const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour';
 const $ = id => document.getElementById(id);
 
@@ -75,7 +76,7 @@ const S = {
   pz: { z: 1, x: 0, y: 0 },                // 全景视图的放大 / 平移 (只是看, 导出范围不变)
   aids: { opacity: 1, enhance: false, showPlaced: true, peek: false },
   tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky', touchTarget: 'guides', fovEdge: 'long',
-  exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, lines: false, fmt: 'png', quality: 95 },
+  exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, wb: true, lines: false, fmt: 'png', quality: 95 },
 };
 let remembered = {};                    // 照片标识 → 上次的相机 (自动保存 / 项目文件), 再次添加同一张照片时套用
 let R = null;                           // GPU 渲染器
@@ -88,6 +89,7 @@ const cur = () => S.photos[S.cur] || null;
 const placedList = () => S.photos.filter(p => p.placed);
 const panoList = () => S.photos.filter(p => p.placed && p.visible);
 const gainOf = p => (S.exp.exposure ? (p.autoGain || 1) : 1) * Math.pow(2, p.ev || 0);
+const tintOf = p => (S.exp.wb && p.autoTint) || null;          // 白平衡 [红, 绿, 蓝]; null = 不改
 const keyOf = (name, w, h) => `${name}|${w}x${h}`;
 
 // ---------------------------------------------------------------- 小工具: 只在值变了时才写 DOM
@@ -315,11 +317,11 @@ function sceneNow() {
   const P = cur();
   if (S.mode === 'align' && P) {
     const layers = [];
-    if (S.aids.showPlaced) for (const q of S.photos) if (q.placed && q.visible && q !== P) layers.push({ photo: q, gain: gainOf(q), alpha: 0.92 });
-    layers.push({ photo: P, gain: gainOf(P), alpha: S.aids.opacity, enh: S.aids.enhance ? 1 : 0 });
+    if (S.aids.showPlaced) for (const q of S.photos) if (q.placed && q.visible && q !== P) layers.push({ photo: q, gain: gainOf(q), tint: tintOf(q), alpha: 0.92 });
+    layers.push({ photo: P, gain: gainOf(P), tint: P.placed ? tintOf(P) : null, alpha: S.aids.opacity, enh: S.aids.enhance ? 1 : 0 });
     return { map: alignMapFor(P), layers, blend: 'over', feather: 0.3 };
   }
-  return { map: panoMap(), layers: panoList().map(q => ({ photo: q, gain: gainOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+  return { map: panoMap(), layers: panoList().map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
 }
 function draw() {
   const sc = sceneNow();
@@ -365,9 +367,9 @@ function setStatus(msg) { statusMsg = msg; refresh(); }
 
 // ---------------------------------------------------------------- 读照片
 function exposureGains() {
-  const list = panoList(), g = list.length > 1 ? computeGains(list) : list.map(() => 1);
-  for (const p of S.photos) p.autoGain = 1;
-  list.forEach((p, i) => { p.autoGain = g[i]; });
+  const list = panoList(), m = list.length > 1 ? computeMatch(list) : null;
+  for (const p of S.photos) { p.autoGain = 1; p.autoTint = null; }
+  if (m) list.forEach((p, i) => { p.autoGain = m.gains[i]; p.autoTint = m.tints[i]; });
 }
 let gainTimer = 0;
 function scheduleGains() { clearTimeout(gainTimer); gainTimer = setTimeout(() => { exposureGains(); refresh(); }, 40); }
@@ -497,6 +499,24 @@ async function addFiles(fileList) {
   afterAdd(out);
 }
 
+/**
+ * 视频里取出的帧. grp (可为 null) = 配准用的小图 { w, h, kf, rgb, ks, times, names }: 这些帧登记成一组,
+ * 用户对好其中一帧放上天球后, 其余的自动对齐 (auto.js).
+ */
+async function addVideoFrames(files, grp) {
+  const before = new Set(S.photos);
+  await addFiles(files);
+  if (!grp || !auto) return;
+  const fresh = S.photos.filter(p => !before.has(p)), photos = [], ks = [];
+  grp.names.forEach((name, i) => { const P = fresh.find(p => p.name === name); if (P && i < grp.ks.length) { photos.push(P); ks.push(grp.ks[i]); } });
+  if (photos.length < 2 || photos.every(p => p.placed)) return;      // 全都从存档恢复好了: 不用再对
+  auto.addGroup({ photos, ks, w: grp.w, h: grp.h, kf: grp.kf, fw: grp.fw, fh: grp.fh, rgb: grp.rgb, times: grp.times });
+  const first = S.photos.indexOf(photos.find(p => !p.placed));
+  if (S.mode === 'align' && first >= 0) { S.cur = first; S.zoom = 1; S.panX = S.panY = 0; }
+  toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
+  refresh();
+}
+
 async function addSamples() {
   if (!R || !R.ok) { toast(t('toast.noGL'), 9000); return; }
   const out = [];
@@ -528,9 +548,12 @@ function go(step) { if (S.photos.length) selectPhoto((S.cur + step + S.photos.le
 function place() {
   const P = cur();
   if (!P || P.placed || S.mode !== 'align') return;
+  if (auto.busy(P)) { toast(t('auto.busy')); return; }
   P.placed = true; P.touched = true; S.pickSun = false;
   let msg = t('toast.placed');
   if (!S.sun.locked) { S.sun.locked = true; msg += ' ' + t('toast.sunLocked'); setOpen('step2', false); }
+  // 视频里的帧: 这一帧当锚点, 同组其余的帧自动对齐 (提示和切到全景都由 auto 管)
+  if (P.vg && auto.onPlaced(P)) { scheduleGains(); save(); refresh(); return; }
   // 同一台相机、同样焦距的其它照片: 用这张校准过的视场
   for (const q of S.photos) if (q !== P && !q.placed && !q.touched && q.w === P.w && q.h === P.h && q.f35 === P.f35) { q.lens = P.lens; q.scale = P.scale; if (q.fovSrc === 'guess') q.fovSrc = 'set'; }
   const n = S.photos.length, order = S.photos.map((_, i) => (S.cur + 1 + i) % n), next = order.find(i => !S.photos[i].placed);
@@ -549,7 +572,8 @@ function place() {
 function unplace() {
   const P = cur();
   if (!P || !P.placed) return;
-  P.placed = false;
+  if (auto.busy(P)) { toast(t('auto.busy')); return; }
+  P.placed = false; auto.onUnplaced(P);
   if (S.mode !== 'align') { const i = S.cur; setMode('align'); S.cur = i; S.zoom = 1; S.panX = S.panY = 0; }
   scheduleGains();
   toast(t('toast.canAdjust'));
@@ -558,8 +582,10 @@ function unplace() {
 function removePhoto() {
   const P = cur();
   if (!P) return;
+  if (auto.busy(P)) { toast(t('auto.busy')); return; }
   R.deleteTexture(P.tex); R.deleteTexture(P.maskTex);
   S.photos.splice(S.cur, 1);
+  auto.prune();
   S.cur = Math.min(S.cur, S.photos.length - 1);
   if (!placedList().length && S.mode === 'pano') setMode('align');
   if (!S.photos.length) { S.sun.locked = false; }
@@ -625,6 +651,21 @@ function paint(from, to) {
   const dist = Math.hypot(to[0] - from[0], to[1] - from[1]), n = Math.max(1, Math.ceil(dist / Math.max(2, S.brush / 6)));
   for (let i = 1; i <= n; i++) stamp(P, [from[0] + (to[0] - from[0]) * i / n, from[1] + (to[1] - from[1]) * i / n]);
 }
+/**
+ * 视频里固定不动的台标 / 字幕条: 从这张照片里擦掉. skip = 配准小图上的掩膜 (1 = 台标), g = { w, h, fw, fh }:
+ * 小图是整帧等比缩到 fw × fh 后居中裁出的 w × h. 边缘由缩放时的平滑自然过渡.
+ */
+function eraseFixed(P, skip, g) {
+  ensureMask(P);
+  const c = document.createElement('canvas'); c.width = g.w; c.height = g.h;
+  const cg = c.getContext('2d'), im = cg.createImageData(g.w, g.h);
+  for (let i = 0; i < skip.length; i++) if (skip[i]) im.data[4 * i + 3] = 255;       // 黑色, 不透明
+  cg.putImageData(im, 0, 0);
+  const M = P.mask.canvas, sx = M.width / g.fw, sy = M.height / g.fh;
+  P.mask.ctx.imageSmoothingEnabled = true;
+  P.mask.ctx.drawImage(c, (g.fw - g.w) / 2 * sx, (g.fh - g.h) / 2 * sy, g.w * sx, g.h * sy);
+  P.masked = true; P.maskDirty = true;
+}
 function clearMask() {
   const P = cur();
   if (!P || !P.mask) return;
@@ -666,6 +707,7 @@ const isZoomed = () => (S.mode === 'align' ? S.zoom !== 1 || !!S.panX || !!S.pan
 /** 这张照片已经放上天球: 不让改, 并让「重新调整」按钮闪一下 */
 function editable() {
   const P = cur();
+  if (S.mode === 'align' && auto.busy(P)) { toast(t('auto.busy')); return false; }
   if (S.mode === 'align' && P && P.placed) {
     const a = $('actions');
     a.classList.remove('nudge'); void a.offsetWidth; a.classList.add('nudge');
@@ -872,7 +914,7 @@ async function doExport() {
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d'), map = viewMap(S.view, [0, 0, W, H]);
-  const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+  const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
   await R.exportTiles(scene, W, H, (img, x, y) => g.putImageData(img, x, y), p => { $('expPct').textContent = Math.round(p * 100) + '%'; setStatus(t('status.export', { p: Math.round(p * 100) })); });
   if (S.exp.lines) drawGuides(g, map, W, H, Math.max(1, W / frameRect()[2]));
   const jpeg = S.exp.fmt === 'jpeg';
@@ -881,7 +923,7 @@ async function doExport() {
   const base = `halo-panorama-${stampName()}`, file = `${base}.${jpeg ? 'jpg' : 'png'}`;
   const doc = describe({
     file, W, H, sunAlt: S.sun.alt, view: { ...S.view }, date: new Date(), blend: R.float ? S.exp.blend : 'over', feather: S.exp.feather,
-    exposure: S.exp.exposure ? 'auto' : 'off', guides: S.exp.lines,
+    exposure: S.exp.exposure ? 'auto' : 'off', wb: S.exp.wb ? 'auto' : 'off', guides: S.exp.lines,
     photos: list.map(p => ({ name: p.name, lens: p.lens, scale: p.scale, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
   }, lang() === 'en' ? 'en' : 'zh');
   if (exported && exported.url) URL.revokeObjectURL(exported.url);
@@ -1046,9 +1088,11 @@ function hintHTML() {
 function syncUI() {
   const P = cur(), n = S.photos.length, nPlaced = placedList().length, G = S.guides, align = S.mode === 'align';
   // 顶栏
-  const busy = !!statusMsg || arcBusy;
+  const run = auto.running(), busy = !!statusMsg || arcBusy || !!run;
   cls($('status'), 'busy', busy);
-  txt($('statusText'), statusMsg || (arcBusy ? t('status.arcs') : t('status.ready')));
+  txt($('statusText'), statusMsg || (run ? t('auto.status') : arcBusy ? t('status.arcs') : t('status.ready')));
+  hid($('autoBar'), !run);
+  if (run) { txt($('autoText'), t('auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !nPlaced);
   // ① 辅助线
@@ -1138,7 +1182,7 @@ function syncUI() {
   const feather = S.exp.blend === 'feather' && (!R || R.float !== false);
   for (const b of $('blendSeg').children) cls(b, 'on', b.dataset.v === S.exp.blend);
   hid($('rowFeather'), !feather); txt($('featherOut'), Math.round(S.exp.feather * 100) + '%'); val($('feather'), Math.round(S.exp.feather * 100));
-  chk($('swExposure'), S.exp.exposure); chk($('swLines'), S.exp.lines);
+  chk($('swExposure'), S.exp.exposure); chk($('swWB'), S.exp.wb); chk($('swLines'), S.exp.lines);
   val($('outSize'), S.exp.size);
   const [ew, eh] = exportDims();
   txt($('outDims'), `px · ${t('s5.dims', { w: ew, h: eh })}`);
@@ -1250,6 +1294,7 @@ function bind() {
   $('swEnh').addEventListener('change', e => { S.aids.enhance = e.target.checked; save(); refresh(); });
   $('swPlaced').addEventListener('change', e => { S.aids.showPlaced = e.target.checked; save(); refresh(); });
   $('btnPlace').addEventListener('click', place);
+  $('autoCancel').addEventListener('click', () => auto.cancel());
   $('btnUnplace').addEventListener('click', unplace);
   $('btnUnplace2').addEventListener('click', unplace);
   $('btnRemove').addEventListener('click', removePhoto);
@@ -1277,6 +1322,7 @@ function bind() {
   seg('fmtSeg', v => { S.exp.fmt = v; });
   $('feather').addEventListener('input', e => { S.exp.feather = +e.target.value / 100; cache.delete($('feather')); save(); refresh(); });
   $('swExposure').addEventListener('change', e => { S.exp.exposure = e.target.checked; scheduleGains(); save(); refresh(); });
+  $('swWB').addEventListener('change', e => { S.exp.wb = e.target.checked; scheduleGains(); save(); refresh(); });
   $('swLines').addEventListener('change', e => { S.exp.lines = e.target.checked; save(); });
   $('outSize').addEventListener('change', e => { S.exp.size = +e.target.value; save(); refresh(); });
   $('quality').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 50 && v <= 100) { S.exp.quality = v; save(); } });
@@ -1352,7 +1398,8 @@ if (R.ok) {
   R.onLost = () => setStatus(t('status.gpuLost'));
   R.onRestore = () => { reuploadAll(); };
 }
-const video = createVideoTool({ t, addFiles, toast, download });
+const auto = createAuto({ S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed });
+const video = createVideoTool({ t, addFiles, addVideoFrames, toast, download });
 const tour = createTour({
   S, t, cur, addSamples, place, setMode, setOpen, preset, doExport, refresh, setSun, requestArcs, closeDialogs,
   selectPhoto, exported: () => exported, isTouch: IS_TOUCH, isPhone, has,
@@ -1365,4 +1412,4 @@ refresh();
 if (!R.ok) toast(t('toast.noGL'), 12000);
 else if (FLAGS.has('tour') || (!tourSeen && !FLAGS.has('notour'))) setTimeout(() => tour.open(0), 500);
 // 自动测试 / 调试用的入口 (不是公开接口)
-window.__stitch = { IS_TOUCH, isPhone, S, refresh, requestArcs, arcLines, get baked() { return baked; }, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, get R() { return R; }, get exported() { return exported; } };
+window.__stitch = { IS_TOUCH, isPhone, S, refresh, requestArcs, arcLines, get baked() { return baked; }, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, auto, get R() { return R; }, get exported() { return exported; } };

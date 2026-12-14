@@ -265,6 +265,7 @@
           <input type="range" id="feather" min="5" max="100" step="1" value="30"><output id="featherOut">30%</output>
         </div>
         <label class="switch" data-i18n-title="s5.exposureTitle"><input type="checkbox" id="swExposure" checked><span class="sw"></span><span data-i18n="s5.exposure">Match exposure</span></label>
+        <label class="switch" data-i18n-title="s5.wbTitle"><input type="checkbox" id="swWB" checked><span class="sw"></span><span data-i18n="s5.wb">Match white balance</span></label>
         <label class="switch"><input type="checkbox" id="swLines"><span class="sw"></span><span data-i18n="s5.lines">Draw guide lines on the image</span></label>
         <div class="field">
           <label for="outSize" data-i18n="s5.size">Long edge</label>
@@ -331,6 +332,7 @@
           </div>
         </div>
       </div>
+      <div class="auto-bar dark" id="autoBar" role="status" hidden><span id="autoText"></span><b><i id="autoFill"></i></b><button class="link" id="autoCancel" data-i18n="auto.cancel">Cancel</button></div>
       <div class="toast" id="toast" role="status" hidden></div>
     </div>
     <div class="stage-bar" id="stageBar"></div>
@@ -439,6 +441,8 @@
           <input type="text" id="vidPrefix" class="mono" spellcheck="false" autocomplete="off">
         </div>
         <p class="note" id="vidNameEg"></p>
+        <label class="switch" data-i18n-title="vid.autoTitle"><input type="checkbox" id="vidAuto" checked><span class="sw"></span><span data-i18n="vid.auto">Auto-align: fit one frame, the rest follow</span></label>
+        <p class="note" id="vidAutoNote"></p>
         <div class="vid-actions">
           <button class="btn primary big" id="btnVidAdd" data-i18n="vid.add">Add frames to the stitching</button>
           <button class="btn big" id="btnVidSave" data-i18n="vid.save">Save frames to a folder…</button>

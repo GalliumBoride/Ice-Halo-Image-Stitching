@@ -114,6 +114,7 @@ export function describe(info, lang = 'en') {
     head('拼接方式');
     line(info.blend === 'feather' ? `  混合: 羽化, 重叠处按离照片边缘的距离加权平均 (过渡宽度 ${Math.round(info.feather * 100)}%)` : '  混合: 覆盖, 列表里靠后的照片盖住靠前的');
     line(`  曝光: ${info.exposure === 'auto' ? '按重叠区域的亮度自动匹配' : '不做自动匹配'}`);
+    line(`  白平衡: ${info.wb === 'auto' ? '按重叠区域的颜色自动匹配 (只改偏色, 不改亮度)' : '不做自动匹配'}`);
     if (info.guides) line('  辅助线已画在图上。');
     line();
     line('由 Ice Halo Image Stitching 生成');
@@ -198,6 +199,7 @@ export function describe(info, lang = 'en') {
     head('How it was stitched');
     line(info.blend === 'feather' ? `  Blending: feathered. Overlaps are averaged, weighted by distance from\n  each photo's edge (transition width ${Math.round(info.feather * 100)}%).` : '  Blending: overwrite. Later photos in the list cover earlier ones.');
     line(`  Exposure: ${info.exposure === 'auto' ? 'matched automatically from the brightness in the overlaps' : 'no automatic matching'}`);
+    line(`  White balance: ${info.wb === 'auto' ? 'matched automatically from the colour in the overlaps (changes the\n  colour cast only, not the brightness)' : 'no automatic matching'}`);
     if (info.guides) line('  The guide lines are drawn on the image.');
     line();
     line('Made with Ice Halo Image Stitching');

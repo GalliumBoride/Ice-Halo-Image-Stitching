@@ -1,0 +1,100 @@
+// 视频自动对齐 — 把帧间配准接成每一帧的朝向.
+//   未知数 = 每帧的朝向 C_i (世界 → 相机, 相机坐标 = 右 / 上 / 前);  约束 = 配准 C_b ≈ R·C_a;  锚点 = 用户亲手对好的帧 (固定不动).
+//   先从锚点沿配准一帧帧带过去当初值, 再整体最小二乘 (稳健损失: 个别配错的不会拖歪全局).
+// 无 DOM, 浏览器 / Worker / Node 共用.
+
+import { exp, log, mul, tr, ortho } from './rot.js';
+
+/** 连通块编号 (并查集) */
+export function components(n, links) {
+  const p = new Int32Array(n).map((_, i) => i), find = i => { while (p[i] !== i) { p[i] = p[p[i]]; i = p[i]; } return i; };
+  for (const l of links) { const a = find(l.a), b = find(l.b); if (a !== b) p[a] = b; }
+  return Array.from({ length: n }, (_, i) => find(i));
+}
+
+/** 带状对称正定方程组 A·x = b. A: 下三角带状存储 band[i·(k+1) + (j − i + k)], j ∈ [i − k, i]. 原地分解, 返回 x */
+function solveBanded(band, b, n, k) {
+  const K = k + 1, at = (i, j) => i * K + (j - i + k);
+  for (let i = 0; i < n; i++) {
+    const j0 = Math.max(0, i - k);
+    for (let j = j0; j <= i; j++) {
+      let s = band[at(i, j)];
+      for (let m = Math.max(j0, j - k); m < j; m++) s -= band[at(i, m)] * band[at(j, m)];
+      if (j === i) { if (!(s > 1e-300)) s = 1e-300; band[at(i, i)] = Math.sqrt(s); }
+      else band[at(i, j)] = s / band[at(j, j)];
+    }
+  }
+  const x = Float64Array.from(b);
+  for (let i = 0; i < n; i++) { let s = x[i]; for (let m = Math.max(0, i - k); m < i; m++) s -= band[at(i, m)] * x[m]; x[i] = s / band[at(i, i)]; }
+  for (let i = n - 1; i >= 0; i--) { let s = x[i]; for (let m = i + 1; m <= Math.min(n - 1, i + k); m++) s -= band[at(m, i)] * x[m]; x[i] = s / band[at(i, i)]; }
+  return x;
+}
+
+/**
+ * n 帧; links: [{ a, b, R (a → b), sigma (弧度) }]; anchors: Map(帧 → C).
+ * 返回 { C: 每帧的朝向或 null (接不到任何锚点), comp: 连通块编号, resid: 每条约束解完后的偏差 (度), iters }
+ */
+export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20 } = {}) {
+  const comp = components(n, links), C = new Array(n).fill(null);
+  const anchored = new Set([...anchors.keys()].map(i => comp[i]));
+  // 初值: 从所有锚点同时出发, 沿约束一层层带过去 (先走跨度小的)
+  const adj = Array.from({ length: n }, () => []);
+  for (const l of links) { adj[l.a].push({ to: l.b, R: l.R, s: l.sigma * (1 + 0.01 * Math.abs(l.b - l.a)) }); adj[l.b].push({ to: l.a, R: tr(l.R), s: l.sigma * (1 + 0.01 * Math.abs(l.b - l.a)) }); }
+  for (const a of adj) a.sort((p, q) => p.s - q.s);
+  let front = [];
+  for (const [i, Ci] of anchors) { C[i] = Ci.slice(); front.push(i); }
+  while (front.length) {
+    const next = [];
+    for (const i of front) for (const e of adj[i]) if (!C[e.to]) { C[e.to] = mul(e.R, C[i]); next.push(e.to); }
+    front = next;
+  }
+  // 自由的帧 (在有锚点的连通块里, 自己不是锚点) → 未知数编号
+  const id = new Int32Array(n).fill(-1);
+  let nf = 0;
+  for (let i = 0; i < n; i++) if (C[i] && !anchors.has(i) && anchored.has(comp[i])) id[i] = nf++;
+  const use = links.filter(l => C[l.a] && C[l.b] && (id[l.a] >= 0 || id[l.b] >= 0));
+  const resOf = l => log(mul(tr(l.R), mul(C[l.b], tr(C[l.a]))));
+  let iters = 0;
+  if (nf && use.length) {
+    let kb = 0;
+    for (const l of use) if (id[l.a] >= 0 && id[l.b] >= 0) kb = Math.max(kb, Math.abs(id[l.a] - id[l.b]));
+    const N = 3 * nf, k = 3 * kb + 2, K = k + 1;
+    for (; iters < maxIter; iters++) {
+      const band = new Float64Array(N * K), g = new Float64Array(N);
+      const add = (i, j, v) => { if (i >= j) band[i * K + (j - i + k)] += v; };
+      for (const l of use) {
+        const r = resOf(l), w = 1 / l.sigma, z = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]) * w * w / (fScale * fScale);
+        const wt = w * w / Math.sqrt(1 + z);                    // soft-L1 的等效权
+        const ia = id[l.a], ib = id[l.b], M = l.R;
+        // 残差 ≈ r + Mᵀ·δ_b − δ_a
+        if (ia >= 0) { for (let c = 0; c < 3; c++) { add(3 * ia + c, 3 * ia + c, wt); g[3 * ia + c] -= wt * r[c]; } }
+        if (ib >= 0) {
+          // Jᵀ·J = M·Mᵀ = I;  Jᵀ·r = M·r
+          const Mr = [M[0] * r[0] + M[1] * r[1] + M[2] * r[2], M[3] * r[0] + M[4] * r[1] + M[5] * r[2], M[6] * r[0] + M[7] * r[1] + M[8] * r[2]];
+          for (let c = 0; c < 3; c++) { add(3 * ib + c, 3 * ib + c, wt); g[3 * ib + c] += wt * Mr[c]; }
+        }
+        if (ia >= 0 && ib >= 0) {
+          // 交叉块 J_bᵀ·J_a = −M (行 = b 的分量, 列 = a 的分量)
+          for (let c = 0; c < 3; c++) for (let d = 0; d < 3; d++) {
+            const v = -wt * M[3 * c + d], i = 3 * ib + c, j = 3 * ia + d;
+            if (i >= j) add(i, j, v); else add(j, i, v);
+          }
+        }
+      }
+      for (let i = 0; i < N; i++) band[i * K + k] *= 1 + 1e-9;
+      const rhs = new Float64Array(N);
+      for (let i = 0; i < N; i++) rhs[i] = -g[i];
+      const x = solveBanded(band, rhs, N, k);
+      let big = 0;
+      for (let i = 0; i < n; i++) if (id[i] >= 0) {
+        const d = [x[3 * id[i]], x[3 * id[i] + 1], x[3 * id[i] + 2]];
+        big = Math.max(big, Math.hypot(d[0], d[1], d[2]));
+        C[i] = ortho(mul(exp(d), C[i]));
+      }
+      if (big < 1e-8) { iters++; break; }
+    }
+  }
+  for (let i = 0; i < n; i++) if (C[i] && !anchored.has(comp[i])) C[i] = null;
+  const resid = links.map(l => (C[l.a] && C[l.b] ? Math.hypot(...resOf(l)) * 180 / Math.PI : NaN));
+  return { C, comp, resid, iters };
+}

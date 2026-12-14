@@ -22,11 +22,12 @@ async function bundle(entry, extra = {}) {
 async function build() {
   const t0 = Date.now();
   const worker = await bundle(src('worker.js'));
+  const vidWorker = await bundle(src('vidworker.js'));            // 视频自动对齐的配准 Worker
   // 预烘焙的晕弧表 (tools/bake-arcs.mjs; 已是区间编码, 再压不小): base64 内联
   const bakedBin = fs.readFileSync(path.join(root, 'src', 'baked', 'arcs.bin'));
   const bakedB64 = bakedBin.toString('base64');
   const bakedIndex = fs.readFileSync(path.join(root, 'src', 'baked', 'arcs.json'), 'utf8');
-  const main = await bundle(src('app/main.js'), { define: { WORKER_SRC: JSON.stringify(worker), BAKED_INDEX: bakedIndex, BAKED_B64: JSON.stringify(bakedB64) } });
+  const main = await bundle(src('app/main.js'), { define: { WORKER_SRC: JSON.stringify(worker), VID_WORKER_SRC: JSON.stringify(vidWorker), BAKED_INDEX: bakedIndex, BAKED_B64: JSON.stringify(bakedB64) } });
   const css = (await esbuild.build({
     entryPoints: [src('app/style.css')], bundle: true, write: false, minify: true, charset: 'utf8',
   })).outputFiles[0].text;
