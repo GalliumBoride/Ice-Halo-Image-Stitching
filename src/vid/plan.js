@@ -4,7 +4,9 @@
 // 无 DOM, 浏览器 / Worker / Node 共用.
 
 import { LENS } from '../app/geom.js';
-import { mul, tr, angleDeg, I3 } from './rot.js';
+import { mul, tr, angleDeg, I3, exp } from './rot.js';
+import { rescale } from './calib.js';
+import { rayFn } from './anchor.js';
 
 const D2R = Math.PI / 180;
 export const TH = { strong: 0.9, accept: 0.7, weak: 0.5, minOv: 0.2 };
@@ -90,3 +92,85 @@ export function assemble(n, adj, long, fovShort) {
   for (let i = 0; i < n - 1; i++) if (!cover[i]) cuts.push(i);
   return { links, cuts };
 }
+
+/**
+ * 转回原处的帧对 (闭环): 时间上隔得远 (中间没有直接约束), 但按现在的解两帧朝着差不多同一处.
+ * C: 每帧的朝向 (null = 没解出); comp: 连通块; 返回 [{ a, b, R0 }], 每个 a 至多一对, 全片均匀取最多 max 对.
+ * 镜头没定准时转一圈会差出几度, 所以配准要带大范围搜索 (registerRobust).
+ */
+export function revisitPairs(C, comp, fovShort, { minGap = 30, max = 32 } = {}) {
+  const n = C.length, lim = Math.cos(0.4 * fovShort * D2R), all = [];
+  for (let a = 0; a < n; a++) {
+    if (!C[a]) continue;
+    let best = -1, bd = lim;
+    for (let b = a + minGap; b < n; b++) {
+      if (!C[b] || comp[b] !== comp[a]) continue;
+      const d = C[a][6] * C[b][6] + C[a][7] * C[b][7] + C[a][8] * C[b][8];
+      if (d > bd) { bd = d; best = b; }
+    }
+    if (best >= 0) all.push({ a, b: best, R0: mul(C[best], tr(C[a])) });
+  }
+  if (all.length <= max) return all;
+  const out = [];
+  for (let k = 0; k < max; k++) out.push(all[Math.floor((k + 0.5) * all.length / max)]);
+  return out;
+}
+
+/**
+ * 再次看到太阳的帧对: 前后两段都拍到一个圆的过曝亮斑, 中间转开过 → 这两段一定重叠.
+ * 初值不靠接力 (镜头没定准时转一圈能差出十几度), 而是「把亮斑从 A 里的位置转到 B 里的位置」的最小转动.
+ * blobs[k]: brightBlobs 的结果. 是不是真对得上由配准说了算. 返回 [{ a, b, R0 }], 最多 max 对.
+ */
+export function sunPairs(blobs, cam, w, h, { minGap = 16, max = 12 } = {}) {
+  const ray = rayFn(cam, w, h), n = blobs.length;
+  const main = blobs.map(bs => (bs || []).find(b => b.round >= 0.5 && b.aspect >= 0.4 && b.aspect <= 2.5 && b.area >= 40 && !b.edge) || null);
+  const runs = [];
+  for (let k = 0; k < n; k++) {
+    if (!main[k]) continue;
+    const cur = runs[runs.length - 1];
+    if (cur && k - cur[cur.length - 1] <= 2) cur.push(k); else runs.push([k]);
+  }
+  const all = [];
+  for (let i = 0; i < runs.length; i++) for (let j = i + 1; j < runs.length; j++) {
+    if (runs[j][0] - runs[i][runs[i].length - 1] < minGap) continue;
+    const step = Math.max(1, Math.ceil(runs[i].length / 6));
+    for (let q = 0; q < runs[i].length; q += step) {
+      const a = runs[i][q], A = main[a];
+      let b = -1, bd = Infinity;
+      for (const k of runs[j]) { const B = main[k], r = B.area / A.area; if (r < 0.25 || r > 4) continue; const d = Math.hypot(B.x - A.x, B.y - A.y); if (d < bd) { bd = d; b = k; } }
+      if (b < 0) continue;
+      const u = [0, 0, 0], v = [0, 0, 0];
+      if (!ray(A.x, A.y, u) || !ray(main[b].x, main[b].y, v)) continue;
+      const ax = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]], sn = Math.hypot(ax[0], ax[1], ax[2]), ang = Math.atan2(sn, u[0] * v[0] + u[1] * v[1] + u[2] * v[2]);
+      all.push({ a, b, R0: sn > 1e-9 ? exp([ax[0] / sn * ang, ax[1] / sn * ang, ax[2] / sn * ang]) : I3() });
+    }
+  }
+  if (all.length <= max) return all;
+  const out = [];
+  for (let k = 0; k < max; k++) out.push(all[Math.floor((k + 0.5) * all.length / max)]);
+  return out;
+}
+
+/**
+ * 闭环定尺度. 镜头的尺度 (视场) 设大了, 每一步都多转一点, 转一圈回来就对不上.
+ * C: 不含闭环约束时解出的朝向; loops: [{ a, b, R }] 直接配出来的「转回原处」. 尺度乘 κ 时每一步的俯仰 / 偏航跟着乘 κ (rescale).
+ * 返回 { kappa, before, after (闭合差的均方根, 度), n } 或 null (没有可用的环).
+ */
+export function loopScale(C, comp, loops) {
+  const use = loops.filter(l => { if (comp[l.a] !== comp[l.b]) return false; for (let i = l.a; i <= l.b; i++) if (!C[i] || comp[i] !== comp[l.a]) return false; return true; });
+  if (!use.length) return null;
+  const lo0 = Math.min(...use.map(l => l.a)), hi0 = Math.max(...use.map(l => l.b)), D = [];
+  for (let i = lo0; i < hi0; i++) D[i] = C[i] && C[i + 1] ? mul(C[i + 1], tr(C[i])) : null;
+  const err = k => {
+    const Dk = []; for (let i = lo0; i < hi0; i++) Dk[i] = D[i] ? rescale(D[i], 1, k) : null;
+    let s = 0;
+    for (const l of use) { let R = I3(); for (let i = l.a; i < l.b; i++) R = mul(Dk[i], R); const e = angleDeg(mul(rescale(l.R, 1, k), tr(R))); s += e * e; }
+    return Math.sqrt(s / use.length);
+  };
+  let lo = 0.8, hi = 1.25; const g = 0.381966;
+  let x1 = lo + g * (hi - lo), x2 = hi - g * (hi - lo), f1 = err(x1), f2 = err(x2);
+  for (let it = 0; it < 26; it++) { if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = lo + g * (hi - lo); f1 = err(x1); } else { lo = x1; x1 = x2; f1 = f2; x2 = hi - g * (hi - lo); f2 = err(x2); } }
+  const kappa = f1 < f2 ? x1 : x2;
+  return { kappa, before: err(1), after: Math.min(f1, f2), n: use.length };
+}
+

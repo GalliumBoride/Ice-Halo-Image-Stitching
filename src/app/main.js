@@ -510,10 +510,12 @@ async function addVideoFrames(files, grp) {
   const fresh = S.photos.filter(p => !before.has(p)), photos = [], ks = [];
   grp.names.forEach((name, i) => { const P = fresh.find(p => p.name === name); if (P && i < grp.ks.length) { photos.push(P); ks.push(grp.ks[i]); } });
   if (photos.length < 2 || photos.every(p => p.placed)) return;      // 全都从存档恢复好了: 不用再对
-  auto.addGroup({ photos, ks, w: grp.w, h: grp.h, kf: grp.kf, fw: grp.fw, fh: grp.fh, rgb: grp.rgb, times: grp.times });
+  const g = auto.addGroup({ photos, ks, w: grp.w, h: grp.h, kf: grp.kf, fw: grp.fw, fh: grp.fh, rgb: grp.rgb, times: grp.times });
   const first = S.photos.indexOf(photos.find(p => !p.placed));
   if (S.mode === 'align' && first >= 0) { S.cur = first; S.zoom = 1; S.panX = S.panY = 0; }
-  toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
+  // 全自动: 不用先对一帧. 帧太少 (起不来) 才退回「对好一帧, 其余跟上」
+  if (auto.start(g)) toast(t('auto.startFull', { n: photos.length }), 9000);
+  else toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
   refresh();
 }
 
@@ -1092,7 +1094,7 @@ function syncUI() {
   cls($('status'), 'busy', busy);
   txt($('statusText'), statusMsg || (run ? t('auto.status') : arcBusy ? t('status.arcs') : t('status.ready')));
   hid($('autoBar'), !run);
-  if (run) { txt($('autoText'), t('auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
+  if (run) { txt($('autoText'), t(run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'sky' || run.stage === 'ring' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !nPlaced);
   // ① 辅助线
@@ -1398,7 +1400,13 @@ if (R.ok) {
   R.onLost = () => setStatus(t('status.gpuLost'));
   R.onRestore = () => { reuploadAll(); };
 }
-const auto = createAuto({ S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed });
+const auto = createAuto({
+  S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed,
+  // 这组视频帧之外已经有照片放上天球 → 太阳高度已经定了, 自动对齐不改它
+  sunFixed: g => (S.photos.some(p => p.placed && p.vg !== g) ? S.sun.alt : null),
+  // 自动认出的太阳高度 (取到 0.1°: 正好落在预先算好的晕弧上)
+  setSun: h => { S.sun.alt = clamp(Math.round(h * 10) / 10, -10, 90); S.sun.locked = true; S.sun.touched = true; guideCache.key = ''; requestArcs(); },
+});
 const video = createVideoTool({ t, addFiles, addVideoFrames, toast, download });
 const tour = createTour({
   S, t, cur, addSamples, place, setMode, setOpen, preset, doExport, refresh, setSun, requestArcs, closeDialogs,

@@ -111,7 +111,7 @@ export function minimize3(f, size, tol, maxEvals = 220) {
 }
 
 /** 在一级上从 Rb 出发精修. 返回 { R, c1, c2, ov } */
-function refine(LA, LB, cam, Rb, step, size, tol) {
+export function refine(LA, LB, cam, Rb, step, size, tol) {
   const f = p => ncc(LA, LB, cam, mul(exp(p), Rb), step)[0];
   const r = minimize3(f, size, tol), R = mul(exp(r.x), Rb), q = ncc(LA, LB, cam, R, step);
   return { R, c1: q[1], c2: q[2], ov: q[3], cost: q[0] };

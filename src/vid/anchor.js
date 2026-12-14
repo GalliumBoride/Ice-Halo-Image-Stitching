@@ -1,0 +1,507 @@
+// 视频自动对齐 — 自己定到天上: 不用手动对第一帧, 从画面里把太阳、天顶、太阳高度找出来.
+//   帧间配准只给出各帧「相对」怎么转 (镜头坐标系: 该镜头第一帧朝 +x, 画面上方 = +z). 这里找出镜头坐标系里的
+//     太阳 S  — 各帧里过曝的圆亮斑, 被最多帧一致看到的那个;
+//     天顶 Z  — 先验: 拍的人把画面端平 → 每帧的「右」都水平 → Z 垂直于它们;
+//               再由晕修正: 幻日环 (过太阳、绕天顶的圆) 最灵敏; 没有就用晕的左右对称轴 + 幻日到太阳的距离;
+//     太阳高度 = 90° − ∠(S, Z).
+//   还顺带用 22° 晕内缘校一下视场. 哪一步没把握都如实说 (conf), 由调用方决定要不要请用户手动对一帧.
+// 无 DOM, 浏览器 / Worker / Node 共用.
+
+import { LENS } from '../app/geom.js';
+
+const D2R = Math.PI / 180;
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const median = a => { if (!a.length) return NaN; const s = Float64Array.from(a).sort(), m = s.length >> 1; return s.length % 2 ? s[m] : 0.5 * (s[m - 1] + s[m]); };
+
+/** 22° 晕内缘 (亮度升得最陡处) 的角半径, 度. 红光最小偏向 21.5°, 黄绿 21.8°, 再被日面抹开一点 */
+export const RING_EDGE = 21.7;
+
+/** 像素中心 (列 + 0.5, 行 + 0.5) → 相机坐标 (右, 上, 前) 里的单位方向. 超出像圈返回 false */
+export function rayFn(cam, w, h) {
+  const K = (Math.max(w, h) / 2) / cam.scale, gi = LENS[cam.lens].gi, lin = cam.lens === 'linear', cx = w / 2, cy = h / 2;
+  return (px, py, o) => {
+    const X = (px - cx) / K, Y = (cy - py) / K;
+    if (lin) { const l = 1 / Math.sqrt(X * X + Y * Y + 1); o[0] = X * l; o[1] = Y * l; o[2] = l; return true; }
+    const r = Math.hypot(X, Y), t = gi(r);
+    if (!Number.isFinite(t)) return false;
+    const s = r > 1e-12 ? Math.sin(t) / r : 0;
+    o[0] = X * s; o[1] = Y * s; o[2] = Math.cos(t); return true;
+  };
+}
+/** 相机坐标 → 镜头坐标系 (C 的行 = 右 / 上 / 前) */
+const toShot = (C, o) => [C[0] * o[0] + C[3] * o[1] + C[6] * o[2], C[1] * o[0] + C[4] * o[1] + C[7] * o[2], C[2] * o[0] + C[5] * o[1] + C[8] * o[2]];
+
+/** 一帧里最亮的像素 (三个通道里最小的那个的最大值). 各帧取最大 = 这段视频的「白」: 有的视频太阳只到 238 上下, 到不了 255 */
+export function whiteLevel(rgb, w, h, skip = null) {
+  let m = 0;
+  for (let j = 0; j < h; j += 2) for (let i = 0, p = 3 * j * w; i < w; i += 2, p += 6) { if (skip && skip[j * w + i]) continue; const v = Math.min(rgb[p], rgb[p + 1], rgb[p + 2]); if (v > m) m = v; }
+  return m;
+}
+/** 亮斑的门槛: 比「白」低 8 级, 但不低于 200 (全片都没有很亮的东西 → 基本找不到, 由调用方处理) */
+export const blobThreshold = white => Math.max(200, white - 8);
+
+/**
+ * 一帧里过曝的亮斑 (太阳的候选). 隔一个像素取样.
+ * skip: 固定不动的台标 / 字幕 (白色的台标比太阳还大), 不算.
+ * 返回 [{ x, y (像素中心坐标), area (像素数), edge (贴着画面边), round (面积 / 外接椭圆面积), aspect }], 按面积从大到小, 最多 5 个.
+ */
+export function brightBlobs(rgb, w, h, thr = 245, skip = null) {
+  const W = w >> 1, H = h >> 1, m = new Uint8Array(W * H);
+  let any = false;
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    if (skip && skip[2 * j * w + 2 * i]) continue;
+    const p = 3 * (2 * j * w + 2 * i);
+    if (rgb[p] >= thr && rgb[p + 1] >= thr && rgb[p + 2] >= thr) { m[j * W + i] = 1; any = true; }
+  }
+  if (!any) return [];
+  const out = [], stack = new Int32Array(W * H);
+  for (let s = 0; s < W * H; s++) {
+    if (m[s] !== 1) continue;
+    let top = 0, area = 0, sx = 0, sy = 0, x0 = W, x1 = -1, y0 = H, y1 = -1;
+    stack[top++] = s; m[s] = 2;
+    while (top) {
+      const q = stack[--top], i = q % W, j = (q / W) | 0;
+      area++; sx += i; sy += j;
+      if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j;
+      if (i > 0 && m[q - 1] === 1) { m[q - 1] = 2; stack[top++] = q - 1; }
+      if (i < W - 1 && m[q + 1] === 1) { m[q + 1] = 2; stack[top++] = q + 1; }
+      if (j > 0 && m[q - W] === 1) { m[q - W] = 2; stack[top++] = q - W; }
+      if (j < H - 1 && m[q + W] === 1) { m[q + W] = 2; stack[top++] = q + W; }
+    }
+    if (area < 4) continue;
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    out.push({ x: 2 * sx / area + 0.5, y: 2 * sy / area + 0.5, area: 4 * area, edge: x0 === 0 || y0 === 0 || x1 === W - 1 || y1 === H - 1, round: area / (Math.PI / 4 * bw * bh), aspect: bw / bh });
+  }
+  out.sort((a, b) => b.area - a.area);
+  return out.slice(0, 5);
+}
+
+/**
+ * 太阳在哪: 各帧的亮斑换成镜头坐标系里的方向, 取被最多帧一致看到 (2° 以内) 的那一个.
+ *   雪地、云、反光的窗: 不圆, 先筛掉; 幻日也可能过曝, 但比太阳小得多 → 按亮斑直径加权.
+ * blobs[k] = 第 k 帧的亮斑; C[k] = 朝向或 null; comp[k] = 属于哪个镜头.
+ * 返回 Map(镜头 → { S, frames (看到它的帧数), score, members: [{ k, x, y, edge }] })
+ */
+export function findSun(blobs, C, comp, cam, w, h) {
+  const ray = rayFn(cam, w, h), o = [0, 0, 0], cand = [];
+  for (let k = 0; k < C.length; k++) {
+    if (!C[k] || !blobs[k]) continue;
+    for (const b of blobs[k]) {
+      if (b.round < 0.5 || b.aspect < 0.4 || b.aspect > 2.5 || !ray(b.x, b.y, o)) continue;
+      cand.push({ k, comp: comp[k], d: toShot(C[k], o), wt: Math.sqrt(b.area) * (b.edge ? 0.3 : 1), x: b.x, y: b.y, edge: b.edge });
+    }
+  }
+  const out = new Map(), near = Math.cos(2 * D2R);
+  for (const c of new Set(cand.map(x => x.comp))) {
+    const L = cand.filter(x => x.comp === c);
+    let best = null;
+    for (const a of L) {
+      const seen = new Set(); let score = 0;
+      for (const b of L) if (!seen.has(b.k) && dot(a.d, b.d) >= near) { seen.add(b.k); score += b.wt; }
+      if (!best || score > best.score) best = { S: a.d, score, n: seen.size };
+    }
+    let S = best.S, members = [];
+    for (let it = 0; it < 3; it++) {
+      const acc = [0, 0, 0]; members = [];
+      for (const b of L) if (dot(S, b.d) >= near) { acc[0] += b.wt * b.d[0]; acc[1] += b.wt * b.d[1]; acc[2] += b.wt * b.d[2]; members.push(b); }
+      S = unit(acc);
+    }
+    out.set(c, { S, frames: new Set(members.map(m => m.k)).size, score: best.score, members: members.map(m => ({ k: m.k, x: m.x, y: m.y, edge: m.edge })) });
+  }
+  return out;
+}
+
+/** 3×3 对称阵的特征分解 (Jacobi). 返回 { val: 升序, vec: 对应的三个单位向量 } */
+function eig3(A) {
+  const a = [[A[0], A[1], A[2]], [A[1], A[3], A[4]], [A[2], A[4], A[5]]], v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let sweep = 0; sweep < 30; sweep++) {
+    let off = 0;
+    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      off += a[p][q] * a[p][q];
+      if (Math.abs(a[p][q]) < 1e-300) continue;
+      const th = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]), c = Math.cos(th), s = Math.sin(th);
+      for (let k = 0; k < 3; k++) { const x = a[k][p], y = a[k][q]; a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
+      for (let k = 0; k < 3; k++) { const x = a[p][k], y = a[q][k]; a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
+      for (let k = 0; k < 3; k++) { const x = v[k][p], y = v[k][q]; v[k][p] = c * x - s * y; v[k][q] = s * x + c * y; }
+    }
+    if (off < 1e-24) break;
+  }
+  const o = [0, 1, 2].sort((i, j) => a[i][i] - a[j][j]);
+  return { val: o.map(i => a[i][i]), vec: o.map(i => [v[0][i], v[1][i], v[2][i]]) };
+}
+
+/**
+ * 天顶的先验. 拍的人会把画面端平 (无人机云台更是) → 各帧的「右」方向都水平 → 天顶 = 与它们都垂直的方向.
+ * frames: 该镜头的各帧朝向. 返回 { Z, flat }: flat ∈ [0, 1], 「右」方向铺开成一个平面的程度 — 镜头没怎么左右转时接近 0, 这时 Z 只是「画面上方」的平均, 不可信.
+ */
+export function zenithPrior(frames) {
+  const A = [0, 0, 0, 0, 0, 0], up = [0, 0, 0];
+  for (const C of frames) {
+    const r = [C[0], C[1], C[2]];
+    A[0] += r[0] * r[0]; A[1] += r[0] * r[1]; A[2] += r[0] * r[2]; A[3] += r[1] * r[1]; A[4] += r[1] * r[2]; A[5] += r[2] * r[2];
+    up[0] += C[3]; up[1] += C[4]; up[2] += C[5];
+  }
+  const E = eig3(A), n = Math.max(1, frames.length);
+  let Z = E.vec[0];
+  if (dot(Z, up) < 0) Z = [-Z[0], -Z[1], -Z[2]];
+  // 「右」方向铺成平面 ⟺ 中间那个特征值也不小 (全都平行时只有最大的一个)
+  const flat = Math.max(0, Math.min(1, 4 * (E.val[1] - E.val[0]) / n));
+  return { Z, flat };
+}
+
+// ── 以太阳为中心的极坐标天空图 ──────────────────────────────────────────────
+
+export const SKY = { dT: 0.5, nT: 360, dP: 1, nP: 360 };
+
+/**
+ * 新的天空图. S: 太阳; Zp: 天顶的先验 (只用来定方位角的零点: φ = 0 朝先验的上方, 面对太阳时顺时针为正).
+ * 图上一格 = 到太阳的角距 θ (0.5°) × 绕太阳的方位角 φ (1°); 存的是各帧带通亮度 (与曝光无关) 的和与个数.
+ */
+export function newSky(S, Zp) {
+  let e1 = [Zp[0] - dot(Zp, S) * S[0], Zp[1] - dot(Zp, S) * S[1], Zp[2] - dot(Zp, S) * S[2]];
+  if (Math.hypot(e1[0], e1[1], e1[2]) < 1e-6) e1 = cross(S, [S[1], S[2], -S[0]]);
+  e1 = unit(e1);
+  return { S, e1, e2: cross(S, e1), sum: new Float32Array(SKY.nT * SKY.nP), wt: new Float32Array(SKY.nT * SKY.nP) };
+}
+
+/** 把一帧 (特征的第 lev 级) 摊到天空图上. F: features() 的结果; C: 该帧朝向 */
+export function splatSky(sky, F, C, cam, lev = 1) {
+  const L = F.L[lev], { w, h, bp, m } = L, ray = rayFn(cam, w, h), o = [0, 0, 0], { S, e1, e2, sum, wt } = sky;
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const q = j * w + i;
+    if (!m[q] || !ray(i + 0.5, j + 0.5, o)) continue;
+    const d = toShot(C, o), ct = dot(d, S);
+    const it = (Math.acos(ct > 1 ? 1 : ct < -1 ? -1 : ct) / D2R / SKY.dT) | 0;
+    let ip = Math.round(Math.atan2(dot(d, e2), dot(d, e1)) / D2R / SKY.dP); if (ip < 0) ip += SKY.nP; if (ip >= SKY.nP) ip -= SKY.nP;
+    if (it >= SKY.nT) continue;
+    sum[it * SKY.nP + ip] += bp[q]; wt[it * SKY.nP + ip] += 1;
+  }
+}
+export function mergeSky(a, b) { for (let i = 0; i < a.sum.length; i++) { a.sum[i] += b.sum[i]; a.wt[i] += b.wt[i]; } return a; }
+
+/** 归一: 每格的平均值除以全图的典型起伏 (稳健标准差); 太阳附近每格太窄, 沿 φ 抹宽到约 0.5°. 返回 { v, ok } */
+export function finishSky(sky) {
+  const { nT, nP, dT, dP } = SKY, v = new Float32Array(nT * nP), ok = new Uint8Array(nT * nP);
+  for (let t = 0; t < nT; t++) {
+    const half = Math.min(nP >> 2, Math.max(0, Math.round(0.25 / (dP * Math.sin((t + 0.5) * dT * D2R) + 1e-9))));
+    for (let p = 0; p < nP; p++) {
+      let s = 0, n = 0;
+      for (let k = -half; k <= half; k++) { const q = t * nP + ((p + k + nP) % nP); s += sky.sum[q]; n += sky.wt[q]; }
+      if (n > 0) { v[t * nP + p] = s / n; ok[t * nP + p] = 1; }
+    }
+  }
+  const abs = []; for (let i = 0; i < v.length; i += 3) if (ok[i]) abs.push(Math.abs(v[i]));
+  const sd = 1.4826 * median(abs) || 1;
+  for (let i = 0; i < v.length; i++) v[i] /= sd;
+  let cover = 0, tot = 0;
+  for (let t = 0; t < nT; t++) { const a = Math.sin((t + 0.5) * dT * D2R); for (let p = 0; p < nP; p++) { tot += a; if (ok[t * nP + p]) cover += a; } }
+  return { v, ok, cover: cover / tot, S: sky.S, e1: sky.e1, e2: sky.e2 };
+}
+
+/** 天空图上取值 (θ, φ 度; 双线性). 没数据返回 NaN */
+function skyAt(M, th, ph) {
+  const { nT, nP, dT, dP } = SKY, ft = th / dT - 0.5, fp = ph / dP;
+  let t0 = Math.floor(ft); const at = ft - t0; if (t0 < 0) t0 = 0; if (t0 >= nT - 1) return NaN;
+  let p0 = Math.floor(fp); const ap = fp - p0; p0 = ((p0 % nP) + nP) % nP; const p1 = (p0 + 1) % nP;
+  const a = t0 * nP + p0, b = t0 * nP + p1, c = a + nP, d = b + nP;
+  if (!(M.ok[a] & M.ok[b] & M.ok[c] & M.ok[d])) return NaN;
+  return (M.v[a] * (1 - ap) + M.v[b] * ap) * (1 - at) + (M.v[c] * (1 - ap) + M.v[d] * ap) * at;
+}
+
+// ── 22° 晕: 校视场 ────────────────────────────────────────────────────────
+
+/**
+ * 一帧里以太阳为心的径向亮度剖面 (只在这一帧自己的几何里量, 不依赖帧间配准).
+ * F: 特征; (sx, sy): 太阳的像素中心坐标 (0 级分辨率). acc: 累加器 (newRing()). 12 个方向分开记.
+ */
+export const RING = { r0: 16, r1: 29, dR: 0.1, nSec: 12 };
+export function newRing() { const n = Math.round((RING.r1 - RING.r0) / RING.dR); return { n, sum: new Float64Array(RING.nSec * n), wt: new Float64Array(RING.nSec * n) }; }
+export function ringProfile(acc, F, cam, sx, sy) {
+  const L = F.L[0], { w, h, bp, m } = L, ray = rayFn(cam, w, h), o = [0, 0, 0], s = [0, 0, 0];
+  if (!ray(sx, sy, s)) return;
+  const c0 = Math.cos(RING.r1 * D2R), c1 = Math.cos(RING.r0 * D2R);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    const q = j * w + i;
+    if (!m[q] || !ray(i + 0.5, j + 0.5, o)) continue;
+    const ct = dot(o, s);
+    if (ct < c0 || ct > c1) continue;
+    const ib = ((Math.acos(ct) / D2R - RING.r0) / RING.dR) | 0;
+    if (ib < 0 || ib >= acc.n) continue;
+    let sec = Math.floor((Math.atan2(i + 0.5 - sx, sy - (j + 0.5)) / D2R + 180) / (360 / RING.nSec)); if (sec >= RING.nSec) sec = RING.nSec - 1;
+    acc.sum[sec * acc.n + ib] += bp[q]; acc.wt[sec * acc.n + ib] += 1;
+  }
+}
+/**
+ * 从剖面找 22° 晕的内缘: 每个方向各找「由暗到亮升得最陡」的位置, 取中位数.
+ * 返回 { edge (度, 按现在的镜头), spread (各方向之间的离散, 度), n (量到的方向数), amp } 或 null (没有 22° 晕 / 看不清).
+ */
+export function ringEdge(acc) {
+  const n = acc.n, per = [], amps = [];
+  for (let s = 0; s < RING.nSec; s++) {
+    const p = new Float64Array(n), ok = new Uint8Array(n);
+    let filled = 0;
+    for (let i = 0; i < n; i++) {                       // 抹 0.5°
+      let a = 0, b = 0;
+      for (let k = -2; k <= 2; k++) if (i + k >= 0 && i + k < n) { a += acc.sum[s * n + i + k]; b += acc.wt[s * n + i + k]; }
+      if (b >= 25) { p[i] = a / b; ok[i] = 1; filled++; }
+    }
+    if (filled < 0.9 * n) continue;
+    // 噪声: 远离内缘处相邻差的起伏
+    const dif = []; for (let i = 1; i < n; i++) if (ok[i] && ok[i - 1]) dif.push(Math.abs(p[i] - p[i - 1]));
+    const noise = 1.4826 * median(dif) * 3 + 1e-9;
+    let best = -1, slope = 0;
+    const i0 = Math.round((19.5 - RING.r0) / RING.dR), i1 = Math.round((24.5 - RING.r0) / RING.dR);
+    for (let i = i0; i <= i1; i++) {
+      if (!(ok[i - 4] && ok[i + 4])) continue;
+      const g = p[i + 4] - p[i - 4];                     // 0.8° 上的升幅
+      if (g > slope) { slope = g; best = i; }
+    }
+    if (best < 0 || slope < 6 * noise) continue;
+    // 抛物线细化
+    const g = k => p[Math.min(n - 1, k + 4)] - p[Math.max(0, k - 4)], a = g(best - 1), b = g(best), c = g(best + 1), den = a - 2 * b + c;
+    per.push(RING.r0 + (best + 0.5 + (Math.abs(den) > 1e-12 ? Math.max(-1, Math.min(1, 0.5 * (a - c) / den)) : 0)) * RING.dR);
+    amps.push(slope / noise);
+  }
+  if (per.length < 4) return null;
+  const edge = median(per), spread = 1.4826 * median(per.map(x => Math.abs(x - edge)));
+  return { edge, spread, n: per.length, amp: median(amps), per };
+}
+
+/**
+ * 用 22° 晕的圆心校正太阳的位置. 过曝亮斑的重心会被旁边的薄云、镜头眩光带偏零点几度, 晕的内缘是个几何上的圆, 更可靠.
+ * 在天空图上每 15° 一个方向量内缘到 (现在认为的) 太阳的距离 θ(φ) ≈ θ0 + a·cos φ + b·sin φ → 真正的圆心在 (a, b) 处.
+ * 返回 { S (校正后的太阳方向), shift (度), radius (θ0), n (用上的方向数), rms } 或 null (没有清楚的 22° 晕).
+ */
+export function ringCentre(M) {
+  const { nP, dT, dP } = SKY, nSec = 24, per = Math.round(360 / nSec / dP), t0 = Math.round(17 / dT), t1 = Math.round(27 / dT), pts = [];
+  for (let sct = 0; sct < nSec; sct++) {
+    const p = new Float64Array(t1 - t0 + 1).fill(NaN);
+    for (let t = t0; t <= t1; t++) { let a = 0, n = 0; for (let k = 0; k < per; k++) { const q = t * nP + (sct * per + k) % nP; if (M.ok[q]) { a += M.v[q]; n++; } } if (n >= per / 2) p[t - t0] = a / n; }
+    const g = i => p[i + 1] - p[i - 1];
+    let best = -1, slope = 0;
+    for (let i = Math.round(2 / dT); i <= p.length - 1 - Math.round(2 / dT); i++) { const v = g(i); if (v === v && v > slope) { slope = v; best = i; } }
+    if (best < 0 || slope < 0.5) continue;
+    const a = g(best - 1), b = slope, c = g(best + 1), den = a - 2 * b + c;
+    const off = a === a && c === c && Math.abs(den) > 1e-12 ? Math.max(-1, Math.min(1, 0.5 * (a - c) / den)) : 0;
+    pts.push({ phi: (sct + 0.5) * per * dP * D2R - 0.5 * dP * D2R, th: (t0 + best + 0.5 + off) * dT });
+  }
+  if (pts.length < 12) return null;
+  const med = median(pts.map(q => q.th));
+  let use = pts.filter(q => Math.abs(q.th - med) <= 1), fit = null;
+  for (let it = 0; it < 3 && use.length >= 12; it++) {
+    // 最小二乘 θ = c0 + c1·cos φ + c2·sin φ
+    const A = [0, 0, 0, 0, 0, 0, 0, 0, 0], y = [0, 0, 0];
+    for (const q of use) { const f = [1, Math.cos(q.phi), Math.sin(q.phi)]; for (let i = 0; i < 3; i++) { y[i] += f[i] * q.th; for (let j = 0; j < 3; j++) A[3 * i + j] += f[i] * f[j]; } }
+    const det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
+    if (Math.abs(det) < 1e-9) return null;
+    const sol = k => { const B = A.slice(); for (let i = 0; i < 3; i++) B[3 * i + k] = y[i]; return (B[0] * (B[4] * B[8] - B[5] * B[7]) - B[1] * (B[3] * B[8] - B[5] * B[6]) + B[2] * (B[3] * B[7] - B[4] * B[6])) / det; };
+    const c = [sol(0), sol(1), sol(2)], res = use.map(q => q.th - c[0] - c[1] * Math.cos(q.phi) - c[2] * Math.sin(q.phi)), rms = Math.sqrt(res.reduce((a, b) => a + b * b, 0) / res.length);
+    fit = { c, rms, n: use.length };
+    const lim = Math.max(0.25, 2.5 * rms), keep = use.filter((_, i) => Math.abs(res[i]) <= lim);
+    if (keep.length === use.length) break;
+    use = keep;
+  }
+  if (!fit || fit.n < 12 || fit.rms > 0.3) return null;
+  const a = fit.c[1], b = fit.c[2], shift = Math.hypot(a, b);
+  if (shift > 1.5) return null;
+  const { S, e1, e2 } = M;
+  return { S: unit([S[0] + D2R * (a * e1[0] + b * e2[0]), S[1] + D2R * (a * e1[1] + b * e2[1]), S[2] + D2R * (a * e1[2] + b * e2[2])]), shift, radius: fit.c[0], n: fit.n, rms: fit.rms };
+}
+
+// ── 天顶: 左右对称轴 + 幻日环 ─────────────────────────────────────────────
+
+/**
+ * 晕的左右对称轴 (过太阳的竖直大圆). 绕太阳转 ρ, 使 (θ, ρ + α) 与 (θ, ρ − α) 最像.
+ * 只在先验上方 ±range 里找. 返回 { rho (度), corr (峰值相关), z (比别处高出多少个离散), n (两侧都有数据的面积), curve }
+ */
+export function mirrorAxis(M, range = 25, tMin = 6, tMax = 70) {
+  const { nT, nP, dT, dP } = SKY, half = Math.round(range / dP), t0 = Math.round(tMin / dT), t1 = Math.min(nT, Math.round(tMax / dT)), curve = [];
+  // 先去掉圆对称的成分 (每一圈减去这一圈的平均): 22° 晕是圆的, 绕太阳怎么转都「对称」, 不能让它说了算
+  const v = new Float32Array(M.v.length);
+  for (let t = t0; t < t1; t++) { let a = 0, n = 0; for (let p = 0; p < nP; p++) if (M.ok[t * nP + p]) { a += M.v[t * nP + p]; n++; } const m = n ? a / n : 0; for (let p = 0; p < nP; p++) v[t * nP + p] = M.v[t * nP + p] - m; }
+  // 轴可以落在格点上, 也可以落在两格之间: 步长 0.5·dP
+  for (let r2 = -2 * half; r2 <= 2 * half; r2++) {
+    let n = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let t = t0; t < t1; t++) {
+      const wgt = Math.sin((t + 0.5) * dT * D2R), row = t * nP;
+      for (let a2 = 1; a2 < nP; a2 += 2) {            // a2 = 2·α/dP (奇偶与 r2 相同才落在格点上)
+        const k2 = (r2 & 1) ? a2 : a2 + 1;
+        if (k2 >= nP) break;
+        const j1 = (((r2 + k2) >> 1) % nP + nP) % nP, j2 = (((r2 - k2) >> 1) % nP + nP) % nP;
+        if (!(M.ok[row + j1] & M.ok[row + j2])) continue;
+        const x = v[row + j1], y = v[row + j2];
+        n += wgt; sa += wgt * x; sb += wgt * y; saa += wgt * x * x; sbb += wgt * y * y; sab += wgt * x * y;
+      }
+    }
+    const c = n > 50 ? (sab - sa * sb / n) / Math.sqrt((saa - sa * sa / n) * (sbb - sb * sb / n) + 1e-12) : NaN;
+    curve.push([r2 * dP / 2, c, n]);
+  }
+  let k = -1; for (let i = 0; i < curve.length; i++) if (Number.isFinite(curve[i][1]) && (k < 0 || curve[i][1] > curve[k][1])) k = i;
+  if (k < 0) return null;
+  const vals = curve.filter(c => Number.isFinite(c[1])).map(c => c[1]), med = median(vals), mad = 1.4826 * median(vals.map(x => Math.abs(x - med))) + 1e-6;
+  let rho = curve[k][0];
+  if (k > 0 && k < curve.length - 1 && Number.isFinite(curve[k - 1][1]) && Number.isFinite(curve[k + 1][1])) {
+    const a = curve[k - 1][1], b = curve[k][1], c = curve[k + 1][1], den = a - 2 * b + c;
+    if (Math.abs(den) > 1e-12) rho += 0.5 * (a - c) / den * dP / 2;
+  }
+  return { rho, corr: curve[k][1], med, z: (curve[k][1] - med) / mad, n: curve[k][2], atEdge: k === 0 || k === curve.length - 1, curve };
+}
+
+/** 天顶方向: 从太阳朝方位角 ρ (度) 走 c (度) */
+export function zenithAt(M, rho, c) {
+  const cr = Math.cos(rho * D2R), sr = Math.sin(rho * D2R), cc = Math.cos(c * D2R), sc = Math.sin(c * D2R), { S, e1, e2 } = M;
+  return [cc * S[0] + sc * (cr * e1[0] + sr * e2[0]), cc * S[1] + sc * (cr * e1[1] + sr * e2[1]), cc * S[2] + sc * (cr * e1[2] + sr * e2[2])];
+}
+
+/**
+ * 幻日环模板: 天顶在 (ρ, 太阳高度 h) 时, 沿「过太阳、绕天顶」的圆取天空图的值.
+ * 幻日环是一条细线: 圆上的平均值减去上下各偏 2° 的两个圆的平均值 (ridge) 才算数 — 地平线上方那种宽的亮带不算.
+ * 太阳周围 10° 不看 (眩光). 返回 { ridge (按方位分八段, 各段的中位数), total (整圈平均), mean, n (取到的点数, 每点 0.5° 弧长), span (取到点的方位范围, 度) }
+ */
+export function parhelicScore(M, rho, h) {
+  const Z = zenithAt(M, rho, 90 - h), { S, e1, e2 } = M, sh0 = Math.sin(h * D2R);
+  // 圆上的点 P(ψ) = sin h'·Z + cos h'·(cos ψ·u + sin ψ·v), u = 太阳的水平方向, v = Z × u; h' = h, h ± 2°
+  const u = unit([S[0] - sh0 * Z[0], S[1] - sh0 * Z[1], S[2] - sh0 * Z[2]]), v = cross(Z, u);
+  const dpsi = 0.5 / Math.max(0.2, Math.cos(h * D2R)), near = Math.cos(10 * D2R);
+  const hs = [h, h + 2, h - 2].map(x => [Math.sin(x * D2R), Math.cos(x * D2R)]);
+  let s = 0, side = 0, n = 0, lo = 0, hi = 0;
+  const os = [0, 0, 0, 0, 0, 0, 0, 0], on = [0, 0, 0, 0, 0, 0, 0, 0];      // 按方位分八段
+  for (let psi = -180 + dpsi / 2; psi < 180; psi += dpsi) {
+    const cp = Math.cos(psi * D2R), sp = Math.sin(psi * D2R), w0 = cp * u[0] + sp * v[0], w1 = cp * u[1] + sp * v[1], w2 = cp * u[2] + sp * v[2];
+    let ok = true; const val = [0, 0, 0];
+    for (let q = 0; q < 3 && ok; q++) {
+      const P = [hs[q][0] * Z[0] + hs[q][1] * w0, hs[q][0] * Z[1] + hs[q][1] * w1, hs[q][0] * Z[2] + hs[q][1] * w2], ct = dot(P, S);
+      if (q === 0 && ct > near) { ok = false; break; }
+      val[q] = skyAt(M, Math.acos(ct > 1 ? 1 : ct < -1 ? -1 : ct) / D2R, Math.atan2(dot(P, e2), dot(P, e1)) / D2R);
+      if (val[q] !== val[q]) ok = false;
+    }
+    if (!ok) continue;
+    s += val[0]; side += 0.5 * (val[1] + val[2]); n++; if (psi < lo) lo = psi; if (psi > hi) hi = psi;
+    const o = Math.min(7, ((psi + 180) / 45) | 0); os[o] += val[0] - 0.5 * (val[1] + val[2]); on[o]++;
+  }
+  // 各段的中位数: 真的幻日环整圈都在; 只在一小段上贴着别的亮线 (比如地平线) 的假圆, 多数段是 0
+  const parts = []; for (let o = 0; o < 8; o++) if (on[o] >= 12) parts.push(os[o] / on[o]);
+  return { ridge: parts.length >= 3 ? median(parts) : 0, total: n ? (s - side) / n : 0, mean: n ? s / n : 0, n, span: hi - lo, parts: parts.length };
+}
+
+/**
+ * 找幻日环: 在 (ρ0 ± rhoRange, h) 里扫, 取 ridge × √弧长 × weight 最大的.
+ * weight(rho, h) ∈ (0, 1]: 这个候选有多合乎先验 (不给 = 一视同仁).
+ * 返回 { rho, h, ridge, mean, arc (度), span, z (比其它候选高出多少个离散), rival (离它 6° 以外最好的候选是它的几成, 不加权), atEdge } 或 null.
+ */
+export function findParhelic(M, rho0 = 0, rhoRange = 25, weight = null, hLo = 1, hHi = 66) {
+  const raw = r => (r.n >= 60 ? r.ridge * Math.sqrt(r.n) : -Infinity), all = [], cand = [];
+  let best = null;
+  for (let rho = rho0 - rhoRange; rho <= rho0 + rhoRange + 1e-9; rho += 1) for (let h = hLo; h <= hHi + 1e-9; h += 1) {
+    const r = parhelicScore(M, rho, h), v = raw(r);
+    if (v === -Infinity) continue;
+    const sc = v * (weight ? weight(rho, h) : 1);
+    all.push(sc); cand.push([rho, h, v]);
+    if (!best || sc > best.sc) best = { rho, h, sc, v, r };
+  }
+  if (!best || all.length < 50) return null;
+  const coarse = { rho: best.rho, h: best.h, sc: best.sc };
+  // 逐级加密. 权重只管「选哪个峰」; 峰选定以后不再加权, 否则峰的位置会被往先验那边拉偏零点几度
+  for (const step of [0.25, 0.05]) {
+    const c = { rho: best.rho, h: best.h };
+    for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) {
+      const rho = c.rho + i * step, h = c.h + j * step; if (h < 0.2 || h > 80) continue;
+      const r = parhelicScore(M, rho, h), v = raw(r);
+      if (v > best.v) best = { rho, h, sc: v, v, r };
+    }
+  }
+  const med = median(all), mad = 1.4826 * median(all.map(x => Math.abs(x - med))) + 1e-9;
+  // 对手: 天顶离它 6° 以外的候选里, 不加权的分数最高的 (ρ 是绕太阳转的角, 换算到天顶的位移要乘 cos h)
+  let rival = 0;
+  const ch = Math.cos(best.h * D2R);
+  for (const [rho, h, v] of cand) if (Math.hypot((rho - best.rho) * ch, h - best.h) > 6 && v > rival) rival = v;
+  return { rho: best.rho, h: best.h, ridge: best.r.ridge, mean: best.r.mean, arc: best.r.n * 0.5, span: best.r.span, z: (coarse.sc - med) / mad, rival: best.v > 0 ? rival / best.v : 1,
+    atEdge: rhoRange >= 5 && Math.abs(coarse.rho - rho0) >= rhoRange - 0.5 };
+}
+
+/** 幻日到太阳的角距 (度) ↔ 太阳高度 h (度). n = 1.31 */
+export function parhelionDist(h, n = 1.31) {
+  const sh = Math.sin(h * D2R), ch = Math.cos(h * D2R), k = Math.sqrt(n * n - sh * sh) / ch * 0.5;
+  if (k >= 1) return NaN;
+  const dA = 2 * Math.asin(k) - 60 * D2R;
+  return Math.acos(sh * sh + ch * ch * Math.cos(dA)) / D2R;
+}
+
+/**
+ * 找 22° 幻日: 太阳左右两侧、离太阳 21.5°–34° 的最亮的紧凑亮点 (天空图上).
+ * rho: 竖直方向 (对称轴). 返回 { left, right: { dist, pa (相对 ρ 的方位角), v } 或 null }
+ */
+export function findParhelia(M, rho) {
+  const side = sgn => {
+    let best = null;
+    for (let th = 21.5; th <= 34; th += 0.5) for (let pa = 60; pa <= 100; pa += 1) {
+      // 3 × 3 邻域平均
+      let s = 0, n = 0;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const val = skyAt(M, th + a * 0.5, rho + sgn * (pa + b)); if (val === val) { s += val; n++; } }
+      if (n < 6) continue;
+      const m = s / n;
+      if (!best || m > best.v) best = { dist: th, pa, v: m };
+    }
+    return best && best.v >= 4 ? best : null;
+  };
+  return { right: side(1), left: side(-1) };
+}
+
+/** 对称轴算数的门槛 (去掉圆对称成分以后的相关) */
+const MIRROR_OK = 0.35;
+
+/**
+ * 综合: 给定归一好的天空图 M 和先验, 定出天顶.
+ * 返回 { Z, h (太阳高度, 度), rho, how: { rho: 'parhelic' | 'mirror' | 'level', h: 'parhelic' | 'parhelia' | 'level' | 'given' }, conf ∈ [0, 1], detail }
+ *   conf: 1 = 有幻日环, 天顶定到零点几度; 0.6 上下 = 对称轴 + 幻日; 0.3 = 全靠「画面端平」的先验.
+ */
+export function solveZenith(M, prior, { hFixed = null } = {}) {
+  const c0 = Math.acos(Math.max(-1, Math.min(1, dot(prior.Z, M.S)))) / D2R, h0 = 90 - c0, detail = { h0 };
+  let rho = 0, h = Math.max(0.5, Math.min(75, h0)), how = { rho: 'level', h: 'level' }, conf = 0.3 * prior.flat;
+  const mir = mirrorAxis(M);
+  detail.mirror = mir && { rho: mir.rho, corr: mir.corr, med: mir.med, z: mir.z, n: mir.n, atEdge: mir.atEdge };
+  const mirOK = !!mir && !mir.atEdge && mir.corr >= MIRROR_OK;
+  const strong = p => !!p && !p.atEdge && p.arc >= 40 && p.span >= 60 && p.z >= 7 && p.ridge >= 1.5;
+  // 手持拍的视频多半是端平的: 候选的天顶离「画面端平」的估计越远越不可信 (各帧说法一致时按 8° 的尺度, 不一致时放宽到 25°).
+  // 没有这一条, 过太阳又贴着屋顶线、电线的斜圆会和真的幻日环打成平手, 视场差 1% 就换一个胜出
+  const sig = prior.flat >= 0.5 ? 8 : 25;
+  const weight = (r, hh) => { const Zc = zenithAt(M, r, 90 - hh), d = Math.acos(Math.max(-1, Math.min(1, dot(Zc, prior.Z)))) / D2R; return Math.exp(-0.5 * (d / sig) * (d / sig)); };
+  // 幻日环: 对称轴可信时只在它左右 2.5° 里找 (两者应当一致; 大范围去找容易被过太阳又贴着地平线的斜圆骗), 否则在先验左右 25° 里找
+  // (太阳高度已经定了 (hFixed) 也照样全范围找: 幻日环给出朝哪边是上, 高度用定好的)
+  const pc = mirOK ? findParhelic(M, mir.rho, 2.5, weight) : findParhelic(M, 0, 25, weight);
+  if (mirOK) { rho = mir.rho; how.rho = 'mirror'; conf = Math.max(conf, 0.5); }
+  detail.parhelic = pc;
+  const long = pc && pc.arc >= 40 && pc.span >= 60;
+  if (strong(pc)) {
+    rho = pc.rho; h = hFixed != null ? hFixed : pc.h; how = { rho: 'parhelic', h: hFixed != null ? 'given' : 'parhelic' }; conf = mirOK ? 1 : 0.9;
+    // 没有对称轴作旁证, 别处又有一个差不多好的候选 → 不敢说准 (界面上会请用户核对)
+    if (!mirOK && pc.rival >= 0.75) conf = 0.6;
+  } else if (long && mirOK && pc.z >= 6 && pc.ridge >= 0.6 && Math.abs(pc.h - h0) <= 4 && prior.flat >= 0.5) {
+    // 淡的幻日环: 单看不够, 但它与对称轴 (左右 2.5° 内)、与「画面端平」的估计 (4° 内) 都对得上 → 采用
+    rho = pc.rho; h = hFixed != null ? hFixed : pc.h; how = { rho: 'parhelic', h: hFixed != null ? 'given' : 'parhelic' }; conf = 0.8;
+  } else if (hFixed != null) { h = hFixed; how.h = 'given'; } else {
+    const ph = findParhelia(M, rho);
+    detail.parhelia = ph;
+    const ds = [ph.left, ph.right].filter(Boolean).map(p => p.dist);
+    if (ph.left && ph.right && Math.abs(ph.left.dist - ph.right.dist) <= 1.5) {
+      // 幻日到太阳的角距随太阳高度单调增 → 反解. 低太阳时很不灵敏 (角距差 0.13° ≈ 太阳高度差 1°), 所以按灵敏度与先验加权
+      const d = 0.5 * (ds[0] + ds[1]);
+      let lo = 0, hi = 60;
+      for (let it = 0; it < 40; it++) { const mid = 0.5 * (lo + hi), v = parhelionDist(mid); if (v !== v || v > d) hi = mid; else lo = mid; }
+      const hp = 0.5 * (lo + hi), slope = Math.max(0.02, (parhelionDist(Math.min(59, hp + 1)) - parhelionDist(Math.max(0, hp - 1))) / 2);
+      const sP = 0.6 / slope, s0 = prior.flat >= 0.5 ? 3 : 15, wP = 1 / (sP * sP), w0 = 1 / (s0 * s0);
+      detail.hParhelia = hp;
+      h = (wP * hp + w0 * h) / (wP + w0);
+      if (wP >= w0) { how.h = 'parhelia'; conf = Math.max(conf, mirOK ? 0.7 : 0.5); }
+    }
+  }
+  return { Z: zenithAt(M, rho, 90 - h), h, rho, how, conf, detail };
+}
+
+/** 镜头坐标系 → 世界 (x 朝太阳方位, y 在太阳左边, z 天顶) 的转动矩阵 (行 = 世界的三根轴在镜头坐标系里的样子) */
+export function worldFrom(S, Z) {
+  const z = unit(Z), x = unit([S[0] - dot(S, z) * z[0], S[1] - dot(S, z) * z[1], S[2] - dot(S, z) * z[2]]), y = cross(z, x);
+  return [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]];
+}

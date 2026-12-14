@@ -8,6 +8,8 @@ import { solvePoses } from '../src/vid/graph.js';
 import { fovShortDeg, chainOf, longPairs, assemble, accepted } from '../src/vid/plan.js';
 import { I3, mul, tr, angleDeg } from '../src/vid/rot.js';
 import { computeMatch } from '../src/app/gains.js';
+import { autoAlign, worldPose } from '../src/vid/pilot.js';
+import { localBackend } from '../src/vid/local.js';
 
 let bad = 0;
 const check = (name, ok, text) => { if (!ok) bad++; console.log(`${ok ? 'ok ' : 'BAD'} ${name}: ${text}`); };
@@ -145,6 +147,26 @@ const errOf = (C, i) => angleDeg(mul(C, tr(truth[i])));
   const spread = a => Math.max(...a) / Math.min(...a) - 1, before = spread(idx.map(i => gainsTrue[i])), rbBefore = spread(idx.map(i => tintsTrue[i][0] / tintsTrue[i][2]));
   check('exposure matched', spread(eg) < 0.4 * before, `brightness spread ${(100 * before).toFixed(0)}% → ${(100 * spread(eg)).toFixed(0)}%`);
   check('white balance matched', spread(rb) < 0.4 * rbBefore, `red/blue spread ${(100 * rbBefore).toFixed(0)}% → ${(100 * spread(rb)).toFixed(0)}%`);
+}
+
+// ── 全自动: 不给镜头, 也不给任何一帧的朝向 ──
+//   第一个镜头拍到了太阳 → 应该自己定出视场、太阳高度 (真值 20°) 和每帧的朝向; 第二个镜头没拍到太阳 → 应该留着不放.
+{
+  t0 = Date.now();
+  const res = await autoAlign(localBackend(frames, W, H, skip));
+  console.log(`fully automatic: ${Date.now() - t0} ms; self-calibrated ${res.calib.lens} × ${res.calib.scale.toFixed(4)} (sharpness ${res.calib.sharp.toFixed(3)})` + (res.loopFix ? `, loops × ${res.loopFix.kappa.toFixed(4)}` : '') + (res.ringFix ? `, 22° ring × ${res.ringFix.factor.toFixed(4)}` : ''));
+  check('auto: lens found', res.cam.lens === CAM.lens && Math.abs(res.cam.scale / CAM.scale - 1) < 0.03, `${res.cam.lens}, scale ${res.cam.scale.toFixed(4)} (truth ${CAM.lens} ${CAM.scale.toFixed(4)}: ${(100 * (res.cam.scale / CAM.scale - 1)).toFixed(2)}% off)`);
+  const s1 = res.shots.find(s => s.comp === res.comp[0]);
+  check('auto: sun found in shot 1 only', res.shots.length === 1 && !!s1, `${res.shots.length} shot(s) located; shot 1 ${s1 ? 'located, sun seen in ' + s1.sun.frames + ' frames' + (s1.sun.shift != null ? ', moved ' + s1.sun.shift.toFixed(2) + '° to the centre of the 22° ring' : '') : 'not located'}`);
+  if (s1) {
+    check('auto: sun height', Math.abs(res.h - 20) < 0.5, `${res.h.toFixed(2)}° (truth 20°), zenith from ${s1.zen.how.rho} / ${s1.zen.how.h}, confidence ${s1.zen.conf.toFixed(2)}`);
+    const e = [];
+    for (let k = 0; k <= CUT; k++) { const C = worldPose(res, k); if (C) e.push(errOf(C, k)); }
+    e.sort((a, b) => a - b);
+    check('auto: shot 1 placed on the sky', e.length === CUT + 1 && e[e.length >> 1] < 1.0 && e[e.length - 1] < 2.5, `${e.length} frames, error median ${e[e.length >> 1].toFixed(3)}°, max ${e[e.length - 1].toFixed(3)}° (turning ${(4 * CUT)}°)`);
+  }
+  let other = 0; for (let k = CUT + 1; k < N; k++) if (worldPose(res, k)) other++;
+  check('auto: shot 2 (no sun) left for a hand fit', other === 0, `${other} frames of the other shot placed (expect 0)`);
 }
 
 console.log(bad ? `\n${bad} video check(s) FAILED` : '\nall video checks passed');
