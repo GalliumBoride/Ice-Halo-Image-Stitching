@@ -33,7 +33,7 @@ onmessage = e => {
     else if (m.kind === 'cost') { const A = F(m.a), B = F(m.b); res = m.cams.map(cam => pairCost(A, B, cam, m.R0, m.fine)); }
     else if (m.kind === 'sky') {
       const sky = newSky(m.S, m.Zp);
-      for (const it of m.items) splatSky(sky, F(it.k), it.C, m.cam);
+      for (const it of m.items) splatSky(sky, F(it.k), it.C, m.cam, m.lev == null ? 1 : m.lev);
       res = { sum: sky.sum, wt: sky.wt }; transfer = [sky.sum.buffer, sky.wt.buffer];
     } else if (m.kind === 'ringPts') res = m.items.map(it => ({ k: it.k, pts: frameRingPts(F(it.k), it.C, m.cam, it.S, it.Zp, m.wide) }));
     else if (m.kind === 'ring') {

@@ -2,13 +2,14 @@
 //   画的都是真的中间结果 (auto.js / pilot.js 边算边发来的「事件」), 不另造好看的东西:
 //     配准      当前这对帧: 取样点 + 每个点从上一帧挪到这一帧的位移; 隔得远的两帧再画出另一帧的画面范围
 //     定视场    各种镜头 / 焦距下帧对配得多好 (曲线随着帧对算完逐步收敛)
-//     找太阳    各帧的过曝亮斑 (圆的才算), 大家一致认定的那个 = 太阳; 22° 的位置
+//     找太阳    各帧的过曝亮斑 (圆的才算); 候选不止一个时, 每个候选在拼好的天空上以它为心摊开 (横 = 绕它的方位, 竖 = 到它的角距),
+//               22° / 46° 晕的内缘测点和径向剖面 — 一整圈晕绕着的那个 = 太阳
 //     天空图    所有帧按配准结果叠到以太阳为中心的一张图上 (带通亮度), 上面是 22° 晕内缘的测点、对称轴、幻日环、天顶
 //   右边一列是每一步的数值结果 (新的在下), 底下一条时间线: 相邻帧配得好不好、哪些帧直接配上了、哪里断开.
 //   只负责看; 关掉 (或系统设了「减少动态效果」) 不影响计算, 结果一样.
 
 import { LENS } from './geom.js';
-import { rayFn, finishSky, mirrorAxis, parhelicScore, skyAt, SKY, RING_EDGE } from '../vid/anchor.js';
+import { rayFn, finishSky, mirrorAxis, parhelicScore, skyAt, SKY, RING_EDGE, RING46_EDGE } from '../vid/anchor.js';
 import { angleDeg } from '../vid/rot.js';
 
 const D2R = Math.PI / 180;
@@ -58,7 +59,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       latest: [], follow: 0, shown: null, shownAt: 0, seq: 0,
       log: [], cost: null, blobs: null, suns: null, C: null, comp: null,
       view: 'frame', sun: null, live: null, disc: null, shots: new Map(), cur: -1, final: null,
-      halo: null, byRing: false,
+      halo: null, byRing: false, cands: null,
     };
     frameKey = -1; skipCv = null;
     if (st.skip) { let m = 0; for (let i = 0; i < st.skip.length; i++) m += st.skip[i]; if (m) say('mask', t('fx.lgMask', { p: (100 * m / st.skip.length).toFixed(1) })); }
@@ -137,9 +138,24 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         if (!best) { say('sun', t('fx.lgNoSun'), true); break; }
         const frames = [...new Set(best.members.map(m => m.k))].sort((a, b) => a - b);
         st.sun = { S: best.S, comp: best.comp, frames, members: new Map(best.members.map(m => [m.k, m])), since: performance.now() };
-        st.view = 'sun';
+        if (st.view !== 'cands') st.view = 'sun';                   // 正在看候选的展开图: 看完再切 (draw 里)
         break;
       }
+      // 太阳的候选: 以它为心摊开的天空图
+      case 'sunCand': {
+        let K = st.cands;
+        if (!K || K.comp !== e.comp) K = st.cands = { comp: e.comp, n: e.n, list: [], pick: -1, byHalo: false, doneAt: 0 };
+        K.list[e.i] = { q: e.q, cand: e.cand, cv: unwrapCanvas(e.M), prof: radialProfile(e.M) };
+        st.view = 'cands';
+        say('sun', `#${e.i + 1}  22° ${e.q.r22.n}/${e.q.r22.of}  46° ${e.q.r46.n}/${e.q.r46.of}`);
+        break;
+      }
+      case 'sunPick': {
+        const K = st.cands; if (K && K.comp === e.comp) { K.pick = e.pick; K.byHalo = e.byHalo; K.same = e.same || []; K.doneAt = performance.now(); }
+        say('sun', e.byHalo ? t('fx.lgPick', { i: e.pick + 1 }) : t('fx.lgPickBlob'), !e.byHalo);
+        break;
+      }
+      case 'sunHalo': say('ring', `22° ${e.q.r22.n}/${e.q.r22.of}  46° ${e.q.r46.n}/${e.q.r46.of}`); break;
       case 'sky': st.live = { sky: e.sky, done: e.done, total: e.total, dirty: true }; break;
       case 'skyMap': {
         const sh = st.shots.get(e.comp) || {}; sh.M = e.M; sh.S = e.S; st.shots.set(e.comp, sh);
@@ -330,6 +346,84 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     g2.fillStyle = col(CY, 1); for (const p of e.pts) g2.fillRect(X(p.x) - 2, Y(p.y) - 2, 4, 4);
     g2.restore();
     caption(g2, T, [`${t('fx.frame')} ${pad(e.k)}`, t('fx.edgeIn', { n: e.pts.length })]);
+  }
+
+  // 候选的展开图 (横 = 绕它的方位 0–360°, 竖 = 到它的角距 0–60°), 与天空圆盘同一套灰度
+  const UNW = 60;
+  function unwrapCanvas(M) {
+    const { nP, dT } = SKY, H = Math.round(UNW / dT), cv = document.createElement('canvas'); cv.width = nP; cv.height = H;
+    const g = cv.getContext('2d'), im = g.createImageData(nP, H), d = im.data;
+    for (let t = 0; t < H; t++) for (let p = 0; p < nP; p++) {
+      const q = t * nP + p, o = 4 * q; if (!M.ok[q]) continue;
+      const c = Math.pow(Math.max(0, Math.min(1, (M.v[q] + 1.5) / 7)), 0.8);
+      d[o] = 20 + 212 * c; d[o + 1] = 26 + 218 * c; d[o + 2] = 36 + 219 * c; d[o + 3] = 255;
+    }
+    g.putImageData(im, 0, 0); return cv;
+  }
+  /** 径向剖面: 每个角距上各方位的中位数 (带通亮度; 晕 = 一个鼓包) */
+  function radialProfile(M) {
+    const { nP, dT } = SKY, H = Math.round(UNW / dT), out = new Float32Array(H).fill(NaN), v = [];
+    for (let t = 0; t < H; t++) { v.length = 0; for (let p = 0; p < nP; p++) if (M.ok[t * nP + p]) v.push(M.v[t * nP + p]); if (v.length >= 20) { v.sort((a, b) => a - b); out[t] = v[v.length >> 1]; } }
+    return out;
+  }
+  /** 找太阳: 每个候选一条展开图 + 右边的径向剖面; 晕的内缘测点 (青 = 落在同一个半径上的, 灰 = 别的) */
+  function drawCands(g2, R) {
+    const K = st.cands, N = Math.max(1, K.n), gap = 10, rowH = Math.min(150, (R.h - gap * (N - 1)) / N), profW = R.w >= 520 ? Math.min(210, Math.round(R.w * 0.28)) : 0;
+    const sw = R.w - (profW ? profW + 12 : 0), ih = rowH - 18, Yof = (iy, th) => iy + ih * th / UNW;
+    let y = R.y + Math.max(0, (R.h - (rowH * N + gap * (N - 1))) / 2);
+    for (let i = 0; i < N; i++, y += rowH + gap) {
+      const it = K.list[i], win = K.pick === i && K.byHalo, same = !!(K.same && K.same[i]), lose = K.pick >= 0 && !win && !same, iy = y + 16, x = R.x;
+      g2.font = `11px ${UI}`; g2.textBaseline = 'middle'; g2.textAlign = 'left'; g2.fillStyle = col(win ? AM : INK, lose ? 0.55 : 0.95);
+      g2.fillText(`${t('fx.cand', { i: i + 1 })}${it ? ' · ' + t('fx.lgSun', { n: it.cand.frames }) : ''}${win ? '  → ' + t('fx.lSun') : same ? '  · ' + t('fx.candSame', { i: K.pick + 1 }) : ''}`, x, y + 7);
+      if (it) { g2.font = `11px ${MONO}`; g2.textAlign = 'right'; g2.fillText(`22° ${it.q.r22.n}/${it.q.r22.of}   46° ${it.q.r46.n}/${it.q.r46.of}`, x + sw, y + 7); }
+      g2.fillStyle = 'rgba(255,255,255,.04)'; g2.fillRect(x, iy, sw, ih);
+      if (it) { g2.imageSmoothingEnabled = true; g2.imageSmoothingQuality = 'high'; g2.drawImage(it.cv, x, iy, sw, ih); }
+      else { g2.font = `11px ${MONO}`; g2.textAlign = 'center'; g2.fillStyle = col(DIM, 0.8); g2.fillText('…', x + sw / 2, iy + ih / 2); }
+      // 22° / 46° 内缘该在的位置
+      g2.setLineDash([5, 4]); g2.lineWidth = 1;
+      for (const [th, lab] of [[RING_EDGE, '22°'], [RING46_EDGE, '46°']]) {
+        const Y = Yof(iy, th); g2.strokeStyle = col(AM, 0.55); g2.beginPath(); g2.moveTo(x, Y + 0.5); g2.lineTo(x + sw, Y + 0.5); g2.stroke();
+        label(g2, lab, x + 4, Y - 7, AM, 0.9);
+      }
+      g2.setLineDash([]);
+      if (it) {
+        const X = phi => x + sw * (((phi / D2R) % 360 + 360) % 360 + 0.5) / 360;
+        // 找到的那一圈 22° 晕 (圆心不一定正好在候选上: 摊开后是一条波浪线)
+        const cl = it.q.r22.cl, R = it.q.r22.th;
+        if (cl && R === R) {
+          g2.beginPath();
+          for (let a = 0; a <= 360; a += 3) {
+            const cp = Math.cos(a * D2R), sp = Math.sin(a * D2R); let lo = 0, hi = UNW;
+            for (let k = 0; k < 24; k++) { const m = 0.5 * (lo + hi), st2 = Math.sin(m * D2R), d = Math.acos(Math.max(-1, Math.min(1, st2 * cp * cl[0] + st2 * sp * cl[1] + Math.cos(m * D2R) * cl[2]))) / D2R; if (d < R) lo = m; else hi = m; }
+            const X0 = x + sw * (a + 0.5) / 360, Y0 = Yof(iy, 0.5 * (lo + hi)); if (a) g2.lineTo(X0, Y0); else g2.moveTo(X0, Y0);
+          }
+          g2.strokeStyle = col(CY, 0.55); g2.lineWidth = 1.25; g2.stroke();
+        }
+        for (const r of [it.q.r22, it.q.r46]) {
+          const hit = new Set(r.pts.map(p => p.phi));
+          for (const p of r.all) { const on = hit.has(p.phi); g2.fillStyle = on ? col(CY, 1) : col(DIM, 0.75); const s = on ? 4 : 3; g2.fillRect(X(p.phi) - s / 2, Yof(iy, p.th) - s / 2, s, s); }
+        }
+      }
+      g2.strokeStyle = win ? col(AM, 1) : 'rgba(255,255,255,.18)'; g2.lineWidth = win ? 1.5 : 1; g2.strokeRect(x - 0.5, iy - 0.5, sw + 1, ih + 1);
+      if (lose) { g2.fillStyle = 'rgba(11,14,19,.45)'; g2.fillRect(x, iy, sw, ih); }
+      // 径向剖面
+      if (profW && it) {
+        const px = x + sw + 12, P = it.prof, lo0 = Math.round(4 / SKY.dT);
+        let lo = Infinity, hi = -Infinity; for (let k = lo0; k < P.length; k++) if (P[k] === P[k]) { lo = Math.min(lo, P[k]); hi = Math.max(hi, P[k]); }
+        g2.fillStyle = 'rgba(8,11,16,.78)'; g2.fillRect(px, iy, profW, ih); g2.strokeStyle = 'rgba(255,255,255,.12)'; g2.strokeRect(px + 0.5, iy + 0.5, profW - 1, ih - 1);
+        if (hi > lo) {
+          const PX = th => px + 6 + (profW - 12) * th / UNW, PY = v => iy + ih - 14 - (ih - 22) * (v - lo) / (hi - lo);
+          g2.setLineDash([3, 3]); g2.strokeStyle = col(AM, 0.6);
+          for (const th of [RING_EDGE, RING46_EDGE]) { g2.beginPath(); g2.moveTo(PX(th) + 0.5, iy + 4); g2.lineTo(PX(th) + 0.5, iy + ih - 12); g2.stroke(); }
+          g2.setLineDash([]);
+          g2.beginPath(); let pen = false;
+          for (let k = lo0; k < P.length; k++) { const v = P[k]; if (v !== v) { pen = false; continue; } const X0 = PX((k + 0.5) * SKY.dT), Y0 = PY(v); if (pen) g2.lineTo(X0, Y0); else g2.moveTo(X0, Y0); pen = true; }
+          g2.strokeStyle = col(lose ? DIM : CY, 0.95); g2.lineWidth = 1.25; g2.stroke();
+          g2.font = `10px ${MONO}`; g2.textAlign = 'center'; g2.fillStyle = col(DIM, 0.9);
+          for (const th of [0, 22, 46]) g2.fillText(th + '°', PX(th) + (th ? 0 : 6), iy + ih - 5);
+        }
+      }
+    }
   }
 
   /** 找太阳: 这一帧的过曝亮斑 */
@@ -556,6 +650,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       const txt = s[0] === 'mirror' ? t('fx.hMirror') : s[0] === 'parhelic' ? t('fx.hParhelic') : t('fx.hLock', { h: F.zen.h.toFixed(1), how: t('fx.how.' + F.zen.how.rho) }) + (F.zen.conf < 0.7 ? t('fx.unsure') : '');
       return ['5/5', txt];
     }
+    if (st.view === 'cands') return ['4/5', t('fx.hCands')];
     if (st.view === 'sun') return ['4/5', t('fx.hSun')];
     const s = st.stage;
     if (st.view === 'sky' && s !== 'ringpts') return ['4/5', t('fx.hSky')];
@@ -582,6 +677,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     const R = { x: 14, y: top, w: SW - 28 - (logW ? logW + 10 : 0), h: SH - top - barH - tlH - 8 };
     if (R.w < 40 || R.h < 40) return;
     // 该看哪个画面
+    if (st.view === 'cands' && st.cands && st.cands.doneAt && now - st.cands.doneAt >= 1600) { st.view = st.sun ? 'sun' : 'frame'; if (st.sun) st.sun.since = now; }
     if (st.view === 'sun' && st.live && now - st.sun.since >= 800) st.view = 'sky';
     if ((st.view === 'frame' || st.view === 'halo') && (st.stage === 'sky' || st.stage === 'ring') && st.live) st.view = 'sky';
     if (st.view === 'sky' && st.live && st.live.dirty && (!st.disc || now - (st.disc.at || 0) > 140)) { st.disc = { M: finishSky(st.live.sky), dirty: true, thMax: st.disc ? st.disc.thMax : 0, at: now }; st.live.dirty = false; }
@@ -594,6 +690,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     const F = st.final, inFrames = st.view === 'final' && F && now - F.t0 >= F.steps[3][2];
     if (inFrames) drawFinalFrame(g2, R, now);
     else if ((st.view === 'sky' || st.view === 'final') && st.disc) drawDisc(g2, R, now);
+    else if (st.view === 'cands' && st.cands) drawCands(g2, R);
     else if (st.view === 'halo' && st.halo) drawHalo(g2, R, now);
     else if (st.view === 'sun' && st.sun) drawSun(g2, R, now);
     else {

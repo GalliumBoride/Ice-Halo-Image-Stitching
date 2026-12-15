@@ -23,7 +23,7 @@ import { I3 } from '../vid/rot.js';
 const CAP = 30;                         // 与 vidworker.js 相同
 const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
 // 进度条: 每个阶段占「剩下的」多少
-const SHARE = { coarse: 0.04, cost: 0.1, ringpts: 0.06, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
+const SHARE = { coarse: 0.04, cost: 0.1, ringpts: 0.06, suncand: 0.15, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
 
 export function createAuto(api) {
   const { S, t } = api, fx = api.fx || null;
@@ -120,15 +120,16 @@ export function createAuto(api) {
         return spread(jobs, (j, prev) => ({ kind: 'reg', ks: [j.a, j.b], a: j.a, b: j.b, cam, inits: chained && prev ? [...j.inits, prev.R] : j.inits, robust: j.robust }),
           (j, r, wi) => viz({ t: 'pair', kind: name, wi, a: j.a, b: j.b, res: r, cam }));
       },
-      async sky(cam, Sd, Zp, items) {
+      // lev: 用特征的第几级 (1 = 默认; 2 = 粗一级, 快四倍, 给太阳候选打分用); name: 进度条上的阶段名 (不是 'sky' 时不往画面上推边算边看的图)
+      async sky(cam, Sd, Zp, items, lev = 1, name = 'sky') {
         const cs = chunks(items, 6);
-        stage('sky', cs.length);
+        stage(name, cs.length);
         // 画面上边算边看的那一份单独累加 (到达的先后不定); 真正用的仍按固定顺序合并, 结果与先后无关
-        const seen = viz ? newSky(Sd, Zp) : null; let got = 0;
-        const parts = await spread(cs, c => ({ kind: 'sky', ks: c.map(it => it.k), cam, S: Sd, Zp, items: c }), (c, p) => {
+        const live = viz && name === 'sky', seen = live ? newSky(Sd, Zp) : null; let got = 0;
+        const parts = await spread(cs, c => ({ kind: 'sky', ks: c.map(it => it.k), cam, S: Sd, Zp, items: c, lev }), live ? (c, p) => {
           if (p) for (let i = 0; i < seen.sum.length; i++) { seen.sum[i] += p.sum[i]; seen.wt[i] += p.wt[i]; }
           viz({ t: 'sky', sky: seen, done: ++got, total: cs.length, ks: c.map(it => it.k) });
-        }), sky = newSky(Sd, Zp);
+        } : null), sky = newSky(Sd, Zp);
         for (const p of parts) if (p) for (let i = 0; i < sky.sum.length; i++) { sky.sum[i] += p.sum[i]; sky.wt[i] += p.wt[i]; }
         return sky;
       },

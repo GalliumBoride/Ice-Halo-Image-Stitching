@@ -25,9 +25,58 @@ import { NOMINAL, calibPairs, calibrate, rescale } from './calib.js';
 import { fovShortDeg, chainOf, longPairs, assemble, accepted, revisitPairs, sunPairs, loopScale } from './plan.js';
 import { solvePoses, components } from './graph.js';
 import { I3, mul, tr } from './rot.js';
-import { whiteLevel, blobThreshold, brightBlobs, findSun, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE, rayFn, ringLens, ringUnary } from './anchor.js';
+import { whiteLevel, blobThreshold, brightBlobs, findSun, sunCandidates, haloScore, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE, rayFn, ringLens, ringUnary } from './anchor.js';
 
 const D2R = Math.PI / 180;
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** 22° 晕的内缘至少这么多个方向 (每个 15°) 落在同一个圆上, 才算「有一圈晕绕着这个候选」.
+ *  五段真实视频: 真太阳 11–24 (24 个方向里); 幻日、反光、天上随便的点 0–8 */
+const HALO_OK = 9;
+
+/**
+ * 太阳的候选不止一个时 (幻日、路灯、窗户和雪地的反光也会过曝成圆斑), 在已经拼好的天空上以每个候选为心摊开 (方位 × 到它的角距),
+ * 看 22° 晕 (和 46° 晕) 的内缘是不是绕着它一整圈 — 最像的那个才是太阳. 都不像 (没有清楚的晕) 就仍取亮斑最多、最大的那个.
+ * 返回 { suns: Map(镜头 → 太阳), pick: Map(镜头 → { pick, scores, byHalo }) }; 中途取消返回 null.
+ */
+async function pickSuns(B, cam, w, h, blobs, shots, suns, viz) {
+  const cands = sunCandidates(blobs, shots.C, shots.comp, cam, w, h, 4), out = new Map(suns), pick = new Map();
+  // 只摊离候选不太远的帧 (画面中心离它不超过半个对角线视场 + 52°): 46° 晕以外的用不着
+  const o = [0, 0, 0]; rayFn(cam, w, h)(0.5, 0.5, o);
+  const reach = Math.cos(Math.min(Math.PI, Math.acos(Math.max(-1, Math.min(1, o[2]))) + 52 * D2R));
+  for (const [c, L] of cands) {
+    if (L.length < 2) continue;
+    const idx = []; for (let k = 0; k < shots.C.length; k++) if (shots.C[k] && shots.comp[k] === c) idx.push(k);
+    if (idx.length < 4) continue;
+    const Zp = zenithPrior(idx.map(k => shots.C[k])).Z, qs = [];
+    for (let i = 0; i < L.length; i++) {
+      const S = L[i].S, items = idx.filter(k => { const C = shots.C[k]; return C[6] * S[0] + C[7] * S[1] + C[8] * S[2] >= reach; }).map(k => ({ k, C: shots.C[k] }));
+      const M = finishSky(await B.sky(cam, S, Zp, items, 1, 'suncand'));
+      if (!B.live()) return null;
+      const q = haloScore(M); qs.push(q);
+      viz({ t: 'sunCand', comp: c, i, n: L.length, M, q, cand: { frames: L[i].frames, score: L[i].score } });
+    }
+    // 几个候选找到的是同一圈晕 (圆心相距 1.5° 以内: 一个是太阳, 别的是它旁边的鬼影、偏了的亮斑) → 算一圈, 分数取其中最高的
+    const ang = (u, v) => Math.acos(Math.max(-1, Math.min(1, dot3(u, v)))) / D2R, groups = [];
+    for (let i = 0; i < qs.length; i++) {
+      const c0 = qs[i].r22.c, g = c0 && qs[i].r22.n >= 4 ? groups.find(gr => gr.c && ang(gr.c, c0) <= 1.5) : null;
+      if (g) { g.ids.push(i); if (qs[i].score > g.score) { g.score = qs[i].score; g.n22 = qs[i].r22.n; g.c = c0; } }
+      else groups.push({ ids: [i], score: qs[i].score, n22: qs[i].r22.n, c: c0 });
+    }
+    groups.sort((x, y) => y.score - x.score);
+    const [g1, g2] = groups, second = g2 || { score: 0, n22: 0 };
+    // 赢的那一圈: 22° 晕至少 HALO_OK 个方向, 比第二名多 3 个以上, 总分 (加上 46° 晕) 也明显高
+    const byHalo = !!g1 && !!g1.c && g1.n22 >= HALO_OK && g1.n22 >= second.n22 + 3 && g1.score >= 1.3 * second.score;
+    // 太阳 = 这一圈晕的圆心附近的那个亮斑 (同一圈里有几个候选时, 取离圆心最近的)
+    let k = 0;
+    if (byHalo) { k = g1.ids[0]; for (const i of g1.ids) if (ang(L[i].S, g1.c) < ang(L[k].S, g1.c)) k = i; }
+    const alive = qs.map((_, i) => !byHalo || !g1.ids.includes(i) || i === k);
+    out.set(c, L[k]);
+    pick.set(c, { pick: k, byHalo, scores: qs.map((q, i) => ({ n22: q.r22.n, of22: q.r22.of, n46: q.r46.n, of46: q.r46.of, score: q.score, frames: L[i].frames, blob: L[i].score, off: Math.acos(Math.max(-1, Math.min(1, L[i].S[0] * L[0].S[0] + L[i].S[1] * L[0].S[1] + L[i].S[2] * L[0].S[2]))) / D2R, th22: q.r22.th, ringOff: q.r22.off, same: !alive[i] })) });
+    viz({ t: 'sunPick', comp: c, pick: k, byHalo, same: alive.map(x => !x) });
+  }
+  return { suns: out, pick };
+}
 /** 每个镜头的参考朝向: 朝 +x, 画面上方 = +z */
 export const C0 = [0, -1, 0, 0, 0, 1, 1, 0, 0];
 
@@ -84,8 +133,10 @@ const loopLinks = loops => loops.map(l => ({ a: l.a, b: l.b, R: l.res.R, sigma: 
 /**
  * 全自动. given: 用户定好的镜头 { lens, scale } (小图上的) — 有它就不自己定视场; hFixed: 已经定好的太阳高度;
  * locate = false: 只配准, 不找太阳和天顶 (用户亲手对了一帧时). ring = false: 不用 22° 晕定镜头、约束朝向 (对照用).
+ * halo = false: 太阳只按亮斑定, 不看候选身边有没有一整圈晕 (对照用).
  * 返回 null (取消) 或 {
  *   cam, calib, loops, loopFix: { kappa, before, after } | null, ringFix | null,
+ *   sunPick: Map(镜头 → { pick (第几个候选), byHalo, scores: [{ n22, of22, n46, of46, score }] }) | null (候选不止一个的镜头才有),
  *   ringSeen: { lens, scale, rms, frames, pts, agree, off } | null (22° 晕这把尺子量到的镜头; agree = 与画面转动定的相差不到 1%, 没有改),
  *   ringCal: { lens, scale, rms, frames, pts, from } | null (两者差得多, 镜头改由 22° 晕定), ringPose: { frames, pts, radius, moved, movedMax } | null (朝向带了晕的约束),
  *   links, cuts, adj, long, fovS, comp, C (镜头坐标系里的朝向),
@@ -93,7 +144,7 @@ const loopLinks = loops => loops.map(l => ({ a: l.a, b: l.b, R: l.res.R, sigma: 
  *   h (太阳高度; 没有任何镜头找到太阳 = null), conf
  * }
  */
-export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false, ring = true } = {}) {
+export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false, ring = true, halo = true } = {}) {
   const n = B.n, w = B.w, h = B.h, viz = e => { if (B.viz) B.viz(e); };
   // 亮斑 (太阳的候选)
   const skip = B.skip || null;
@@ -172,20 +223,28 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
   let links = reg.links.concat(loopLinks(loops));
   shots = solveShots(n, links);
   viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
-  let ringPose = null;
-  const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
+  let ringPose = null, sunPick = null;
+  const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, sunPick, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
   if (!locate) return { ...base(), shots: [], h: null, conf: 0 };
 
-  // 太阳
+  // 太阳: 先按亮斑 (各帧一致看到的过曝圆斑), 候选不止一个时再看谁身边有一整圈晕
   let suns = findSun(blobs, shots.C, shots.comp, cam, w, h);
+  const choose = async () => {
+    if (!halo) return true;
+    const r = await pickSuns(B, cam, w, h, blobs, shots, suns, viz);
+    if (!r) return false;
+    suns = r.suns; sunPick = r.pick; return true;
+  };
+  if (!(await choose())) return null;
   viz({ t: 'suns', suns, cam, C: shots.C, comp: shots.comp });
   const ringOf = async sun => {
     const items = sun.members.filter(m => !m.edge), step = Math.max(1, Math.ceil(items.length / 24)), pick = items.filter((_, i) => i % step === 0);
     return pick.length >= 2 ? ringEdge(await B.ring(cam, pick.map(m => ({ k: m.k, x: m.x, y: m.y })))) : null;
   };
   const brightest = () => [...suns.values()].sort((a, b) => b.score - a.score)[0];
-  // 没有环可闭时, 22° 晕的大小明显不对 → 用它校视场 (只当镜头自己定的不准时的补救: 晕的内缘本身有 ±0.25° 的出入)
-  if (!given && !ringCal && !loops.length && brightest()) {
+  // 没有环可闭时, 22° 晕的大小明显不对 → 用它校视场 (只当镜头自己定的不准时的补救: 晕的内缘本身有 ±0.25° 的出入;
+  //  晕这把尺子已经量过 (ringSeen) 就不用了)
+  if (!given && !ringCal && !ringSeen && !loops.length && brightest()) {
     const re = await ringOf(brightest());
     if (!B.live()) return null;
     if (re && re.n >= 8 && re.spread <= 0.25) {
@@ -196,6 +255,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
         if (!(await rescaleAll(f, true))) return null;
         links = reg.links.concat(loopLinks(loops)); shots = solveShots(n, links);
         suns = findSun(blobs, shots.C, shots.comp, cam, w, h);
+        if (!(await choose())) return null;
         viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
         viz({ t: 'suns', suns, cam, C: shots.C, comp: shots.comp });
       }
@@ -253,7 +313,9 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     const ring2 = await ringOf(sun);
     if (!B.live()) return null;
     viz({ t: 'ring', comp: c, ring: ring2 });
-    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null }, ring: ring2, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
+    const hq = haloScore(M);
+    viz({ t: 'sunHalo', comp: c, q: hq });
+    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null, halo: { n22: hq.r22.n, of22: hq.r22.of, n46: hq.r46.n, of46: hq.r46.of } }, ring: ring2, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
     viz({ t: 'zenith', comp: c, zen: out[out.length - 1].zen });
   }
   // 多个镜头: 太阳高度以最有把握的那个为准, 其余的只定朝向

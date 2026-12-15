@@ -28,7 +28,7 @@ export function localBackend(frames, w, h, skip = null) {
       });
       return out;
     },
-    async sky(cam, S, Zp, items) { const sky = newSky(S, Zp); for (const it of items) splatSky(sky, feat(it.k), it.C, cam); return sky; },
+    async sky(cam, S, Zp, items, lev = 1) { const sky = newSky(S, Zp); for (const it of items) splatSky(sky, feat(it.k), it.C, cam, lev); return sky; },
     async ring(cam, items) { const acc = newRing(); for (const it of items) ringProfile(acc, feat(it.k), cam, it.x, it.y); return acc; },
     async ringPts(cam, items, wide) { return items.map(it => ({ k: it.k, pts: frameRingPts(feat(it.k), it.C, cam, it.S, it.Zp, wide) })); },
   };

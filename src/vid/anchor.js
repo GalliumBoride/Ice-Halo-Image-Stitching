@@ -96,6 +96,16 @@ export function brightBlobs(rgb, w, h, thr = 245, skip = null) {
  * 返回 Map(镜头 → { S, frames (看到它的帧数), score, members: [{ k, x, y, edge }] })
  */
 export function findSun(blobs, C, comp, cam, w, h) {
+  const out = new Map();
+  for (const [c, L] of sunCandidates(blobs, C, comp, cam, w, h, 1)) out.set(c, L[0]);
+  return out;
+}
+
+/**
+ * 太阳的候选: 同 findSun, 但每个镜头给出前 max 团 (按亮斑分数降序; 第二团起要离前面的都 4° 以上, 且至少两帧看到).
+ * 返回 Map(镜头 → [{ S, frames, score, members }])
+ */
+export function sunCandidates(blobs, C, comp, cam, w, h, max = 4) {
   const ray = rayFn(cam, w, h), o = [0, 0, 0], cand = [];
   for (let k = 0; k < C.length; k++) {
     if (!C[k] || !blobs[k]) continue;
@@ -104,24 +114,77 @@ export function findSun(blobs, C, comp, cam, w, h) {
       cand.push({ k, comp: comp[k], d: toShot(C[k], o), wt: Math.sqrt(b.area) * (b.edge ? 0.3 : 1), x: b.x, y: b.y, edge: b.edge });
     }
   }
-  const out = new Map(), near = Math.cos(2 * D2R);
+  const out = new Map(), near = Math.cos(2 * D2R), apart = Math.cos(4 * D2R);
   for (const c of new Set(cand.map(x => x.comp))) {
-    const L = cand.filter(x => x.comp === c);
-    let best = null;
-    for (const a of L) {
-      const seen = new Set(); let score = 0;
-      for (const b of L) if (!seen.has(b.k) && dot(a.d, b.d) >= near) { seen.add(b.k); score += b.wt; }
-      if (!best || score > best.score) best = { S: a.d, score, n: seen.size };
+    const L = cand.filter(x => x.comp === c), used = new Uint8Array(L.length), list = [];
+    while (list.length < max) {
+      let best = null;
+      for (let i = 0; i < L.length; i++) {
+        if (used[i]) continue;
+        const seen = new Set(); let score = 0;
+        for (let j = 0; j < L.length; j++) if (!used[j] && !seen.has(L[j].k) && dot(L[i].d, L[j].d) >= near) { seen.add(L[j].k); score += L[j].wt; }
+        if (!best || score > best.score) best = { S: L[i].d, score };
+      }
+      if (!best) break;
+      let S = best.S, members = [];
+      for (let it = 0; it < 3; it++) {
+        const acc = [0, 0, 0]; members = [];
+        for (let j = 0; j < L.length; j++) if (!used[j] && dot(S, L[j].d) >= near) { const b = L[j]; acc[0] += b.wt * b.d[0]; acc[1] += b.wt * b.d[1]; acc[2] += b.wt * b.d[2]; members.push(b); }
+        S = unit(acc);
+      }
+      for (let j = 0; j < L.length; j++) if (dot(S, L[j].d) >= apart) used[j] = 1;
+      const frames = new Set(members.map(m => m.k)).size;
+      if (list.length && (frames < 2 || list.some(x => dot(x.S, S) >= apart))) continue;
+      list.push({ S, frames, score: best.score, members: members.map(m => ({ k: m.k, x: m.x, y: m.y, edge: m.edge })) });
     }
-    let S = best.S, members = [];
-    for (let it = 0; it < 3; it++) {
-      const acc = [0, 0, 0]; members = [];
-      for (const b of L) if (dot(S, b.d) >= near) { acc[0] += b.wt * b.d[0]; acc[1] += b.wt * b.d[1]; acc[2] += b.wt * b.d[2]; members.push(b); }
-      S = unit(acc);
-    }
-    out.set(c, { S, frames: new Set(members.map(m => m.k)).size, score: best.score, members: members.map(m => ({ k: m.k, x: m.x, y: m.y, edge: m.edge })) });
+    out.set(c, list);
   }
   return out;
+}
+
+/** 46° 晕内缘在带通天空图上的读数 (度). 同 RING_EDGE, 是读数不是物理常数 */
+export const RING46_EDGE = 45.4;
+/**
+ * 「这里是不是太阳」: 以候选为心摊开的天空图上, 有没有一圈 22° 晕绕着它 (和 46° 晕).
+ * 每 15° 一个方向找内缘 (亮度升得最陡处), 再在这些点里找「最多点落在同一个小圆上」的那个圆 (三点定圆, 全部组合试一遍):
+ *   半径要在 21.7° 左右, 圆心要在候选 6° 以内 — 候选离真太阳几度 (镜头的鬼影、亮斑偏了) 时, 找到的是同一圈晕, 圆心落在真太阳上.
+ * 别的亮点 (幻日、路灯、窗户和雪地的反光、天上随便一点): 各方向的「内缘」是云、楼、地景的边, 凑不成绕它的圆.
+ * 46° 晕: 以同一个圆心, 数内缘落在同一个半径上的方向.
+ * 返回 { r22: { n (圆上的方向数), of (这一圈上有天空的方向数), th (半径), off (圆心离候选, 度), c (圆心, 镜头坐标系; M 带着 S/e1/e2 时), pts, all },
+ *        r46: { n, of, th, pts, all }, score = n22 + 0.5·n46 }
+ */
+export function haloScore(M) {
+  const { nP, dT, dP } = SKY, per = Math.round(360 / 24 / dP);
+  const cover = (lo, hi) => { let of = 0; for (let s = 0; s < 24; s++) { let ok = 0, all = 0; for (let t = Math.round(lo / dT); t <= Math.round(hi / dT); t++) for (let k = 0; k < per; k++) { all++; ok += M.ok[t * nP + (s * per + k) % nP]; } if (ok >= 0.5 * all) of++; } return of; };
+  const P3 = q => { const st = Math.sin(q.th * D2R); return [st * Math.cos(q.phi), st * Math.sin(q.phi), Math.cos(q.th * D2R)]; };
+  const angOf = (c, P) => Math.acos(Math.max(-1, Math.min(1, dot(c, P)))) / D2R;
+  // 22°
+  const E = sectorEdges(M, 0.5, 15, 29), Ps = E.map(P3), TOL = 0.5, OFF = 6, R0 = RING_EDGE - 0.6, R1 = RING_EDGE + 0.6;
+  let best = null;
+  for (let i = 0; i < Ps.length; i++) for (let j = i + 1; j < Ps.length; j++) for (let k = j + 1; k < Ps.length; k++) {
+    const A = Ps[i], u = [Ps[j][0] - A[0], Ps[j][1] - A[1], Ps[j][2] - A[2]], v = [Ps[k][0] - A[0], Ps[k][1] - A[1], Ps[k][2] - A[2]];
+    let c = cross(u, v); const l = Math.hypot(c[0], c[1], c[2]); if (l < 1e-9) continue;
+    c = [c[0] / l, c[1] / l, c[2] / l]; if (c[2] < 0) c = [-c[0], -c[1], -c[2]];
+    const R = angOf(c, A); if (R < R0 || R > R1 || Math.acos(Math.min(1, c[2])) / D2R > OFF) continue;
+    let n = 0; for (const P of Ps) if (Math.abs(angOf(c, P) - R) <= TOL) n++;
+    if (!best || n > best.n) best = { n, c, R };
+  }
+  let r22 = { n: 0, of: cover(17, 27), th: NaN, off: NaN, c: null, pts: [], all: E.map(q => ({ phi: q.phi, th: q.th })) }, c22 = [0, 0, 1];
+  if (best && best.n >= 3) {
+    let { c, R } = best, inl = Ps.filter(P => Math.abs(angOf(c, P) - R) <= TOL);
+    if (inl.length >= 4) { const f = fitCircle(inl, c, R, false); if (f.rad >= R0 && f.rad <= R1 && Math.acos(Math.min(1, f.c[2])) / D2R <= OFF) { c = f.c; R = f.rad; } }
+    const idx = Ps.map((P, i) => i).filter(i => Math.abs(angOf(c, Ps[i]) - R) <= TOL);
+    c22 = c;
+    r22 = { ...r22, n: idx.length, th: R, off: Math.acos(Math.min(1, c[2])) / D2R, cl: c, pts: idx.map(i => ({ phi: E[i].phi, th: E[i].th })),
+      c: M.S ? unit([c[0] * M.e1[0] + c[1] * M.e2[0] + c[2] * M.S[0], c[0] * M.e1[1] + c[1] * M.e2[1] + c[2] * M.S[1], c[0] * M.e1[2] + c[1] * M.e2[2] + c[2] * M.S[2]]) : null };
+  }
+  // 46°: 同一个圆心
+  const E46 = sectorEdges(M, 0.35, 41, 51), a46 = E46.map(q => angOf(c22, P3(q)));
+  let b46 = { n: 0, c: RING46_EDGE };
+  for (let r = RING46_EDGE - 1.5; r <= RING46_EDGE + 1.5 + 1e-9; r += 0.1) { let m = 0; for (const x of a46) if (Math.abs(x - r) <= 0.6) m++; if (m > b46.n) b46 = { n: m, c: r }; }
+  const i46 = a46.map((x, i) => i).filter(i => Math.abs(a46[i] - b46.c) <= 0.6);
+  const r46 = { n: i46.length, of: cover(43, 49), th: i46.length ? i46.reduce((s2, i) => s2 + a46[i], 0) / i46.length : NaN, pts: i46.map(i => ({ phi: E46[i].phi, th: E46[i].th })), all: E46.map(q => ({ phi: q.phi, th: q.th })) };
+  return { r22, r46, score: r22.n + 0.5 * r46.n };
 }
 
 /** 3×3 对称阵的特征分解 (Jacobi). 返回 { val: 升序, vec: 对应的三个单位向量 } */
