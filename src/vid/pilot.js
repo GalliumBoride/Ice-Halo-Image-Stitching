@@ -14,6 +14,7 @@
 //   sky(cam, S, Zp, items) → Promise<天空图>,  items = [{ k, C }]
 //   ring(cam, items) → Promise<径向剖面>,      items = [{ k, x, y }]
 //   live() → boolean,                    用户取消了没有
+//   viz(事件) (可缺),                     给「分析过程的画面」看的中间结果 (网页里的 scanfx.js); 不影响计算
 // }
 
 import { LENS } from '../app/geom.js';
@@ -77,7 +78,7 @@ const loopLinks = loops => loops.map(l => ({ a: l.a, b: l.b, R: l.res.R, sigma: 
  * }
  */
 export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false } = {}) {
-  const n = B.n, w = B.w, h = B.h;
+  const n = B.n, w = B.w, h = B.h, viz = e => { if (B.viz) B.viz(e); };
   let cam, calib = null, seeds = null;
   if (given) cam = { lens: given.lens, scale: given.scale };
   else {
@@ -90,21 +91,25 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
       cam = { lens: c.lens, scale: c.scale }; calib = { lens: c.lens, scale: c.scale, sharp: c.sharp, pairs: pairs.length };
     } else { cam = { ...NOMINAL }; calib = { lens: cam.lens, scale: cam.scale, sharp: 0, pairs: pairs.length }; }
     seeds = co.map(r => (r && r.c1 >= 0.5 ? rescale(r.R, NOMINAL.scale, cam.scale) : null));
+    viz({ t: 'lens', cam, calib });
   }
   let reg = await registerAll(B, cam, seeds);
   if (!reg) return null;
   let shots = solveShots(n, reg.links);
+  viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
 
   // 亮斑 (太阳的候选)
   const skip = B.skip || null;
   let white = 0; for (let k = 0; k < n; k++) white = Math.max(white, whiteLevel(B.rgb(k), w, h, skip));
   const thr = blobThreshold(white), blobs = []; for (let k = 0; k < n; k++) blobs.push(brightBlobs(B.rgb(k), w, h, thr, skip));
+  viz({ t: 'blobs', blobs, thr });
 
   // 闭环, 顺带校视场
   let loops = await closeLoops(B, cam, shots, reg.fovS, blobs, null), loopFix = null, ringFix = null;
   if (!B.live()) return null;
   const rescaleAll = async (k, robustLoops) => {         // 视场改了: 全部重配 (初值 = 旧结果按比例缩放)
     cam = { lens: cam.lens, scale: cam.scale * k };
+    viz({ t: 'lens', cam, calib, refit: true });
     const r2 = await registerAll(B, cam, reg.adj.map(r => (r && r.c1 >= 0.5 ? rescale(r.R, 1, k) : null)));
     if (!r2) return false;
     reg = r2; shots = solveShots(n, reg.links);
@@ -115,6 +120,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     const ls = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R })));
     if (ls && ls.before > 0.3 && ls.after < 0.6 * ls.before && Math.abs(ls.kappa - 1) > 0.004) {
       loopFix = { kappa: ls.kappa, before: ls.before, after: ls.after, n: ls.n };
+      viz({ t: 'loopFix', ...loopFix });
       if (!(await rescaleAll(ls.kappa, false))) return null;
       const l2 = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R })));
       if (l2) { loopFix.left = l2.before; loopFix.kappa2 = l2.kappa; }
@@ -122,11 +128,13 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
   }
   let links = reg.links.concat(loopLinks(loops));
   shots = solveShots(n, links);
+  viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
   const base = () => ({ cam, calib, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
   if (!locate) return { ...base(), shots: [], h: null, conf: 0 };
 
   // 太阳
   let suns = findSun(blobs, shots.C, shots.comp, cam, w, h);
+  viz({ t: 'suns', suns, cam, C: shots.C, comp: shots.comp });
   const ringOf = async sun => {
     const items = sun.members.filter(m => !m.edge), step = Math.max(1, Math.ceil(items.length / 24)), pick = items.filter((_, i) => i % step === 0);
     return pick.length >= 2 ? ringEdge(await B.ring(cam, pick.map(m => ({ k: m.k, x: m.x, y: m.y })))) : null;
@@ -140,9 +148,12 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
       const g = LENS[cam.lens].g, f = g(RING_EDGE * D2R) / g(re.edge * D2R);
       if (Math.abs(f - 1) > 0.015 && Math.abs(f - 1) < 0.12) {
         ringFix = { factor: f, edge: re.edge };
+        viz({ t: 'ringFix', ...ringFix });
         if (!(await rescaleAll(f, true))) return null;
         links = reg.links.concat(loopLinks(loops)); shots = solveShots(n, links);
         suns = findSun(blobs, shots.C, shots.comp, cam, w, h);
+        viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
+        viz({ t: 'suns', suns, cam, C: shots.C, comp: shots.comp });
       }
     }
   }
@@ -156,12 +167,19 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     const items = idx.map(k => ({ k, C: shots.C[k] }));
     let M = finishSky(await B.sky(cam, sun.S, prior.Z, items));
     if (!B.live()) return null;
+    viz({ t: 'skyMap', comp: c, M, S: sun.S });
     // 太阳的位置用 22° 晕的圆心校一下 (亮斑的重心会被薄云带偏); 挪动明显就以新位置重做天空图
     const rc = ringCentre(M);
-    if (rc && rc.shift > 0.08) { sun.S = rc.S; M = finishSky(await B.sky(cam, sun.S, prior.Z, items)); if (!B.live()) return null; }
+    viz({ t: 'ringCentre', comp: c, rc });
+    if (rc && rc.shift > 0.08) {
+      sun.S = rc.S; M = finishSky(await B.sky(cam, sun.S, prior.Z, items)); if (!B.live()) return null;
+      if (B.viz) { viz({ t: 'skyMap', comp: c, M, S: sun.S, moved: rc.shift }); viz({ t: 'ringCentre', comp: c, rc: ringCentre(M), again: true }); }
+    }
     const ring = await ringOf(sun);
     if (!B.live()) return null;
+    viz({ t: 'ring', comp: c, ring });
     out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null }, ring, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
+    viz({ t: 'zenith', comp: c, zen: out[out.length - 1].zen });
   }
   // 多个镜头: 太阳高度以最有把握的那个为准, 其余的只定朝向
   let hSun = hFixed, conf = 0;

@@ -77,6 +77,7 @@
   3. **太阳**：各帧说法一致的那个过曝的圆亮斑，再挪到 22° 晕的圆心上，因为亮斑本身会被薄云和镜头眩光带偏。
   4. **天顶和太阳高度**：有幻日环（过太阳、绕天顶的那个圆）就用幻日环，并和晕的左右对称轴、「手持拍摄大致是端平的」互相核对（`src/vid/anchor.js`）。
   - 完成后会告诉你天顶是按什么定的、有多大把握。没有幻日环时，天顶可能差一两度（靠对称轴）或好几度（只靠画面端平），提示里会写明；有两个差不多好的候选时也会说。
+  - 分析时画面上直接显示正在测量的东西（`src/app/scanfx.js`）：当前处理的那一帧，上面是取样点和每个点相对另一帧挪了多少；各帧里可能是太阳的过曝亮斑；以太阳为中心的天空图，上面是 22° 晕内缘的测点、对称轴和幻日环。旁边一列滚动显示每一步算出的数值，底下一条时间线标出哪些帧配上了。画的都是真实的中间结果，没有为了好看另造的东西。它不拖慢分析（测试里开和关用时相同）；结尾用约三秒把认出的东西过一遍，点「跳过」立即结束。点「隐藏过程」可以关掉，结果一样。
   - 随时可以自己接手：选一帧点「调整对齐」重新对好再放上，其余的帧跟着改，镜头也以你的为准。或者在它运行时点「取消」，亲手对好一帧，这就是原来的流程，没有变。
   - 没有太阳的镜头（比如剪辑点之后的那一段）没法自动定到天上，会留着不放；亲手对好其中一帧，那一段立刻跟上。
   - 适用于没有变焦、直线投影镜头拍的视频（鱼眼视频没试过），画面里要有相对天空不动的东西：晕本身，或者远处的地景。开着防抖没关系（比对的是画面，不是陀螺仪数据）。画面上固定不动的台标、字幕会被找出来，配准时不看它们，并且从这些帧里擦掉（用「恢复」工具可以改回）。
@@ -101,7 +102,7 @@ npm run test:baked # 存的弧与引擎在随机太阳高度下对账
 npm run serve      # 可选的本地预览
 ```
 
-`tools/steps-flow.mjs`、`tools/steps-v2.mjs` 和 `tools/steps-phone.mjs`（390 × 844，真的触摸事件）用无头 Chrome 测试构建好的页面（`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`）：用三张真实相机已知的合成照片走完整个流程，以及每种拖动和滚轮手势、视频拆帧和整个教程。`tools/steps-video-auto.mjs` 用你自己的一段真实视频在页面里跑视频全自动拼接（`VIDEO=<路径> node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs`；加 `TRUTH=<json>` 会逐帧与已知的相机朝向比，`CANCEL=1` 测「取消后亲手对一帧」）；`BIG=1 node tools/test-vid.mjs` 按页面实际用的 640 像素重跑合成天空的检查。网址加 `#fresh,notour` 可以不读存档、不弹教程。
+`tools/steps-flow.mjs`、`tools/steps-v2.mjs` 和 `tools/steps-phone.mjs`（390 × 844，真的触摸事件）用无头 Chrome 测试构建好的页面（`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`）：用三张真实相机已知的合成照片走完整个流程，以及每种拖动和滚轮手势、视频拆帧和整个教程。`tools/steps-video-auto.mjs` 用你自己的一段真实视频在页面里跑视频全自动拼接（`VIDEO=<路径> node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs`；加 `TRUTH=<json>` 会逐帧与已知的相机朝向比，`CANCEL=1` 测「取消后亲手对一帧」）；`tools/steps-fx.mjs`（同样用 `VIDEO=`）在上面说的分析画面的每个阶段截一张图，也能对比开关它时的用时（`SHOTS=0`、`NOFX=1`）；`BIG=1 node tools/test-vid.mjs` 按页面实际用的 640 像素重跑合成天空的检查。网址加 `#fresh,notour` 可以不读存档、不弹教程（再加 `nofx` 则不显示分析画面）。
 
 ## 说明
 

@@ -8,13 +8,15 @@
 //   画面上固定不动的台标 / 字幕条: 配准时不参与, 并且自动从这组照片里擦掉 (用的就是「擦除」那张遮罩, 可以用「恢复」改回).
 //
 // api (main.js 提供): { S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed(照片, 小图掩膜, 组),
-//                       sunFixed(组) → 别的照片已经定下的太阳高度或 null, setSun(度) }
+//                       sunFixed(组) → 别的照片已经定下的太阳高度或 null, setSun(度),
+//                       fx (可缺) = 分析过程的画面 (scanfx.js), land(照片[]) (可缺) = 刚放上的照片依次出现 }
 
 import { basis, camFromBasis, LENS } from './geom.js';
 import { staticMask } from '../vid/feat.js';
 import { solvePoses } from '../vid/graph.js';
 import { autoAlign, worldPose } from '../vid/pilot.js';
 import { newSky, newRing } from '../vid/anchor.js';
+import { NOMINAL } from '../vid/calib.js';
 import { I3 } from '../vid/rot.js';
 
 /* global VID_WORKER_SRC */
@@ -24,7 +26,7 @@ const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
 const SHARE = { coarse: 0.04, cost: 0.1, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
 
 export function createAuto(api) {
-  const { S, t } = api;
+  const { S, t } = api, fx = api.fx || null;
   const groups = [];
   let url = null, seq = 0;
   const alive = P => S.photos.includes(P);
@@ -45,7 +47,7 @@ export function createAuto(api) {
   }
   /** 照片删掉以后: 一张不剩的组丢掉 (小图占内存) */
   function prune() {
-    for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].photos.some(alive)) { stop(groups[i]); groups[i].rgb = null; groups.splice(i, 1); }
+    for (let i = groups.length - 1; i >= 0; i--) if (!groups[i].photos.some(alive)) { stop(groups[i]); if (fx) fx.end(groups[i]); groups[i].rgb = null; groups.splice(i, 1); }
   }
   function stop(g) {
     g.run++;
@@ -81,35 +83,52 @@ export function createAuto(api) {
   /** pilot.js 要的「后端」: 把活分给 Worker 池 */
   function backend(g, run, skip) {
     const live = () => g.run === run, ws = g.workers, nw = ws.length;
+    // 给「分析过程的画面」的中间结果; 只是看的, 不影响计算
+    const viz = fx ? e => { if (live()) fx.ev(g, e); } : null;
     let base = 0, span = 0, cnt = 0, tot = 1;
-    const stage = (name, count) => { base = g.progress; span = (0.99 - base) * (SHARE[name] || 0.2); cnt = 0; tot = Math.max(1, count); g.stage = name; api.refresh(); };
+    const stage = (name, count) => { base = g.progress; span = (0.99 - base) * (SHARE[name] || 0.2); cnt = 0; tot = Math.max(1, count); g.stage = name; if (viz) viz({ t: 'stage', name, count }); api.refresh(); };
     const tick = () => { cnt++; g.progress = base + span * Math.min(1, cnt / tot); api.refresh(); };
-    // 一批活: 连续的一段交给同一个 Worker (用到的帧多半已在它手里), 段内依次做; make(活, 同段上一件的结果) → 消息
-    const spread = async (jobs, make) => {
+    // 一批活: 连续的一段交给同一个 Worker (用到的帧多半已在它手里), 段内依次做; make(活, 同段上一件的结果) → 消息;
+    // each(活, 结果, 第几个 Worker): 每做完一件告诉画面一声
+    const spread = async (jobs, make, each) => {
       const out = new Array(jobs.length).fill(null);
       await Promise.all(ws.map(async (w, wi) => {
         const i0 = Math.floor(jobs.length * wi / nw), i1 = Math.floor(jobs.length * (wi + 1) / nw);
-        for (let i = i0; i < i1 && live(); i++) { out[i] = await call(w, g, make(jobs[i], i > i0 ? out[i - 1] : null)); tick(); }
+        for (let i = i0; i < i1 && live(); i++) { out[i] = await call(w, g, make(jobs[i], i > i0 ? out[i - 1] : null)); tick(); if (each && viz && live()) each(jobs[i], out[i], wi); }
       }));
       return out;
     };
     const chunks = (items, m) => { const o = []; for (let i = 0; i < items.length; i += m) o.push(items.slice(i, i + m)); return o; };
     return {
-      n: g.n, w: g.w, h: g.h, skip, rgb: k => g.rgb[k], live,
-      coarse(pairs) { stage('coarse', pairs.length); return spread(pairs, (p, prev) => ({ kind: 'coarse', ks: [p.a, p.b], a: p.a, b: p.b, inits: prev ? [I3(), prev.R] : [I3()] })); },
+      n: g.n, w: g.w, h: g.h, skip, rgb: k => g.rgb[k], live, viz,
+      coarse(pairs) {
+        stage('coarse', pairs.length);
+        return spread(pairs, (p, prev) => ({ kind: 'coarse', ks: [p.a, p.b], a: p.a, b: p.b, inits: prev ? [I3(), prev.R] : [I3()] }),
+          (p, r, wi) => viz({ t: 'pair', kind: 'coarse', wi, a: p.a, b: p.b, res: r, cam: NOMINAL }));
+      },
       async costs(pairs, cams, fine) {
         stage('cost', pairs.length);
-        const r = await spread(pairs, p => ({ kind: 'cost', ks: [p.a, p.b], a: p.a, b: p.b, R0: p.R0, cams, fine }));
+        const sum = new Float64Array(cams.length); let got = 0;
+        const r = await spread(pairs, p => ({ kind: 'cost', ks: [p.a, p.b], a: p.a, b: p.b, R0: p.R0, cams, fine }), (p, x, wi) => {
+          if (x) { got++; for (let i = 0; i < sum.length; i++) sum[i] += x[i]; }
+          viz({ t: 'cost', wi, a: p.a, b: p.b, R0: p.R0, cams, fine, done: got, total: pairs.length, mean: got ? Array.from(sum, v => v / got) : null });
+        });
         return cams.map((_, ci) => { let s = 0, m = 0; for (const x of r) if (x) { s += x[ci]; m++; } return m ? s / m : 1; });
       },
       reg(cam, jobs, chained, name) {
         stage(name, jobs.length);
-        return spread(jobs, (j, prev) => ({ kind: 'reg', ks: [j.a, j.b], a: j.a, b: j.b, cam, inits: chained && prev ? [...j.inits, prev.R] : j.inits, robust: j.robust }));
+        return spread(jobs, (j, prev) => ({ kind: 'reg', ks: [j.a, j.b], a: j.a, b: j.b, cam, inits: chained && prev ? [...j.inits, prev.R] : j.inits, robust: j.robust }),
+          (j, r, wi) => viz({ t: 'pair', kind: name, wi, a: j.a, b: j.b, res: r, cam }));
       },
       async sky(cam, Sd, Zp, items) {
         const cs = chunks(items, 6);
         stage('sky', cs.length);
-        const parts = await spread(cs, c => ({ kind: 'sky', ks: c.map(it => it.k), cam, S: Sd, Zp, items: c })), sky = newSky(Sd, Zp);
+        // 画面上边算边看的那一份单独累加 (到达的先后不定); 真正用的仍按固定顺序合并, 结果与先后无关
+        const seen = viz ? newSky(Sd, Zp) : null; let got = 0;
+        const parts = await spread(cs, c => ({ kind: 'sky', ks: c.map(it => it.k), cam, S: Sd, Zp, items: c }), (c, p) => {
+          if (p) for (let i = 0; i < seen.sum.length; i++) { seen.sum[i] += p.sum[i]; seen.wt[i] += p.wt[i]; }
+          viz({ t: 'sky', sky: seen, done: ++got, total: cs.length, ks: c.map(it => it.k) });
+        }), sky = newSky(Sd, Zp);
         for (const p of parts) if (p) for (let i = 0; i < sky.sum.length; i++) { sky.sum[i] += p.sum[i]; sky.wt[i] += p.wt[i]; }
         return sky;
       },
@@ -142,14 +161,22 @@ export function createAuto(api) {
     if (g.fixed > 0 && !g.erased) { g.erased = true; for (const P of g.photos) if (alive(P)) api.eraseFixed(P, skip, g); }
     g.workers = Array.from({ length: Math.min(POOL, Math.max(1, N - 1)) }, newWorker);
     for (const w of g.workers) w.postMessage({ t: 'init', w: g.w, h: g.h, skip });
+    if (fx) fx.begin(g, { given: given ? { lens: given.lens, scale: given.scale * g.kf } : null, skip, workers: g.workers.length });
     g.hFixed = given ? null : api.sunFixed(g);
     // 小图上的镜头: scale × kf
     const res = await autoAlign(backend(g, run, skip), given ? { given: { lens: given.lens, scale: given.scale * g.kf }, locate: false } : { hFixed: g.hFixed });
-    if (!res || !live()) return false;
+    if (!res || !live()) { if (fx) fx.end(g); return false; }
     stop(g); g.run = run;
     g.cam = given ? { lens: given.lens, scale: given.scale } : { lens: res.cam.lens, scale: res.cam.scale / g.kf };
     g.links = res.links; g.cuts = res.cuts; g.comp = res.comp; g.fovS = res.fovS;
     g.auto = given ? null : res;
+    // 结果已经有了: 画面上把认出的太阳、对称轴、幻日环过一遍 (两三秒; 点「跳过」直接出结果)
+    if (fx) {
+      g.stage = 'show'; g.progress = 0.995; api.refresh();
+      await fx.finish(g, given ? null : res);
+      fx.end(g);
+      if (g.run !== run) return false;
+    }
     g.state = 'done'; g.progress = 1; g.stage = '';
     return true;
   }
@@ -173,6 +200,7 @@ export function createAuto(api) {
       }
     }
     let placed = 0, left = 0;
+    const landed = [];
     if (!anchors.size || !g.links) return { placed, left: [...byK.values()].filter(P => !P.placed).length, anchors: hand, auto: 0, moved: 0 };
     const sol = solvePoses(g.n, g.links, anchors);
     g.sol = sol;
@@ -182,9 +210,10 @@ export function createAuto(api) {
       if (!C) { if (!P.placed) left++; continue; }
       P.lens = g.cam.lens; P.scale = g.cam.scale; P.fovSrc = 'set';
       camFromBasis(P, C.slice(0, 3), C.slice(3, 6), C.slice(6, 9));
-      if (!P.placed) placed++;
+      if (!P.placed) { placed++; landed.push(P); }
       P.placed = true; P.touched = true; P.vAuto = true;
     }
+    if (landed.length > 1 && api.land) api.land(landed.sort((a, b) => a.vk - b.vk));
     return { placed, left, anchors: hand, auto: autoUsed, moved: [...byK.values()].filter(P => P.vAuto).length };
   }
 
@@ -202,7 +231,7 @@ export function createAuto(api) {
     api.refresh();
     return fresh;
   }
-  const failed = g => err => { console.error(err); g.state = 'idle'; stop(g); api.toast(t('auto.none'), 9000); api.refresh(); };
+  const failed = g => err => { console.error(err); g.state = 'idle'; stop(g); if (fx) fx.end(g); api.toast(t('auto.none'), 9000); api.refresh(); };
 
   /** 全自动: 这组帧不用用户先对一帧. 开始了返回 true */
   function start(g) {
@@ -231,7 +260,7 @@ export function createAuto(api) {
     if (g.state === 'done' && sameCam(g.cam, cam)) { report(g, solveAndApply(g), false); return true; }
     if (g.n < 2) return false;
     if (S.photos.some(p => p.placed)) api.setMode('pano');
-    api.toast(t('auto.start', { n: g.photos.filter(alive).length - 1 }), 5000);
+    if (!(fx && fx.on)) api.toast(t('auto.start', { n: g.photos.filter(alive).length - 1 }), 5000);
     analyse(g, cam).then(ok => { if (ok) report(g, solveAndApply(g), true); }).catch(failed(g));
     return true;
   }
@@ -240,7 +269,8 @@ export function createAuto(api) {
   function cancel() {
     const g = running();
     if (!g) return;
-    stop(g); g.state = g.links ? 'done' : 'idle'; g.progress = 0; g.stage = '';
+    if (g.stage === 'show' && fx) { fx.skip(); return; }           // 结果已经出来了, 只是在演示: 「跳过」
+    stop(g); if (fx) fx.end(g); g.state = g.links ? 'done' : 'idle'; g.progress = 0; g.stage = '';
     api.toast(t('auto.cancelled'));
     api.refresh();
   }

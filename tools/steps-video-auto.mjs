@@ -1,5 +1,5 @@
 // 视频自动对齐的浏览器测试 (无头 Chrome), 需要一段真实视频 (不随仓库发布):
-//   VIDEO=<视频路径> [TRUTH=<真值 json>] [EVERY=1] [ANCHOR=0] node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs
+//   VIDEO=<视频路径> [TRUTH=<真值 json>] [EVERY=1] [ANCHOR=0] [NOFX=1 不显示分析画面] node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs
 // 真值 json (可选): { frames: [视频帧号], Q: [世界 → 相机 (右, 下, 前) 的 3×3, 行优先], F: 焦距 (像素, 原始宽度下), HS: 太阳高度, fps }
 //   ① 全自动: 帧加进来就自己开始 (定视场、配准、找太阳和天顶), 完成后看放上了多少帧; 有真值就逐帧比.
 //   ② 亲手对一帧 (只在有真值时): 把第 ANCHOR 帧拿下来, 设成真值 (镜头也用真值的) 再放上 → 按用户的镜头重新配准, 再逐帧比.
@@ -11,7 +11,7 @@ export default async function (t) {
   const VIDEO = process.env.VIDEO, TRUTH = process.env.TRUTH ? JSON.parse(fs.readFileSync(process.env.TRUTH, 'utf8')) : null;
   if (!VIDEO) { console.log('set VIDEO=<path to a video> to run this test'); return; }
   const EVERY = +(process.env.EVERY || 1), ANCHOR = +(process.env.ANCHOR || 0), fps = (TRUTH && TRUTH.fps) || 24;
-  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', '${process.env.UILANG || 'en'}'); location.hash = '#fresh,notour'; location.reload(); 1`); await t.sleep(1500);
+  await t.ev(`localStorage.clear(); localStorage.setItem('ice-halo-image-stitching.lang', '${process.env.UILANG || 'en'}'); location.hash = '#fresh,notour${process.env.NOFX ? ',nofx' : ''}'; location.reload(); 1`); await t.sleep(1500);
   const until = async (expr, ms, what) => { const t0 = Date.now(); for (;;) { if (await t.ev(expr)) return Date.now() - t0; if (Date.now() - t0 > ms) throw new Error('timeout: ' + what); await t.sleep(250); } };
   await t.ev(`document.getElementById('btnVideo').click(); 1`);
   await t.files('#fileVideo', [VIDEO]);

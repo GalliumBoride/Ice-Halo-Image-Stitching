@@ -288,6 +288,7 @@
     <div class="plot" id="plot">
       <canvas id="gl"></canvas>
       <canvas id="ov"></canvas>
+      <canvas id="fx" hidden></canvas>
       <div class="progress" id="progress"></div>
 
       <div class="ov ov-tl">
@@ -332,7 +333,7 @@
           </div>
         </div>
       </div>
-      <div class="auto-bar dark" id="autoBar" role="status" hidden><span id="autoText"></span><b><i id="autoFill"></i></b><button class="link" id="autoCancel" data-i18n="auto.cancel">Cancel</button></div>
+      <div class="auto-bar dark" id="autoBar" role="status" hidden><span id="autoText"></span><b><i id="autoFill"></i></b><button class="link" id="autoFx" data-i18n-title="auto.fxTitle">Hide details</button><button class="link" id="autoCancel" data-i18n="auto.cancel">Cancel</button></div>
       <div class="toast" id="toast" role="status" hidden></div>
     </div>
     <div class="stage-bar" id="stageBar"></div>

@@ -370,6 +370,12 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .auto-bar b { flex: 1; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .16); overflow: hidden; }
 .auto-bar b i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 .auto-bar .link { color: #cbd5e1; align-self: center; }
+.auto-bar .link[hidden] { display: none; }
+/* 分析过程的画面: 盖住舞台上的按钮, 进度条和提示仍在它上面 */
+#fx { z-index: 3; }
+#fx[hidden] { display: none; }
+.plot.fx-on .auto-bar { bottom: 12px; width: min(640px, calc(100% - 28px)); }
+.auto-bar b { min-width: 40px; }
 
 /* ============================================================ 新手教程: 圈出一样东西 (其余变暗, 不挡点击), 旁边一张卡片 */
 .tour { position: fixed; inset: 0; z-index: 90; pointer-events: none; }

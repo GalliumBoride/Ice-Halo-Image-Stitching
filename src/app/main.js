@@ -19,9 +19,10 @@ import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
 import { createTour } from './tour.js';
 import { createVideoTool } from './video.js';
 import { createAuto } from './auto.js';
+import { createScanFx } from './scanfx.js';
 
 /* global WORKER_SRC, VID_WORKER_SRC, BAKED_INDEX, BAKED_B64 */
-const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour';
+const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour', STORE_FX = 'ice-halo-image-stitching.fx';
 const $ = id => document.getElementById(id);
 
 // ---------------------------------------------------------------- 触屏与手机
@@ -321,7 +322,20 @@ function sceneNow() {
     layers.push({ photo: P, gain: gainOf(P), tint: P.placed ? tintOf(P) : null, alpha: S.aids.opacity, enh: S.aids.enhance ? 1 : 0 });
     return { map: alignMapFor(P), layers, blend: 'over', feather: 0.3 };
   }
-  return { map: panoMap(), layers: panoList().map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+  const now = landing ? performance.now() : 0;
+  return { map: panoMap(), layers: panoList().filter(q => !(landing && q.landAt > now)).map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+}
+/**
+ * 视频自动对齐完成: 刚放上的帧按拍摄先后依次出现 (一两秒), 每一帧出现时描一下边.
+ * 只影响屏幕上的预览; 导出、曝光匹配照常用全部照片.
+ */
+let landing = null;
+function land(list) {
+  if (document.hidden || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+  const t0 = performance.now() + 250, dt = Math.min(70, 1500 / list.length);
+  list.forEach((P, i) => { P.landAt = t0 + i * dt; });
+  landing = { list, until: t0 + list.length * dt + 450 };
+  refresh();
 }
 function draw() {
   const sc = sceneNow();
@@ -351,6 +365,11 @@ function draw() {
     if (S.tool !== 'move' && P.placed) { tracePhotoOutline(g, P, M); g.strokeStyle = 'rgba(96,165,250,.95)'; g.lineWidth = 1.5; g.setLineDash([6, 4]); g.stroke(); g.setLineDash([]); }
     g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1; g.setLineDash([5, 5]); g.strokeRect(fx + 0.5, fy + 0.5, fw - 1, fh - 1); g.setLineDash([]);
     if (S.tool !== 'move' && mouse) { g.beginPath(); g.arc(mouse[0], mouse[1], S.brush / 2, 0, 7); g.strokeStyle = S.tool === 'erase' ? '#f87171' : '#4ade80'; g.lineWidth = 1.5; g.stroke(); }
+    if (landing) {
+      const now = performance.now();
+      for (const q of landing.list) { const age = now - q.landAt; if (age >= 0 && age < 420 && q.placed && q.visible) { tracePhotoOutline(g, q, M); g.strokeStyle = `rgba(103,215,232,${(0.9 * (1 - age / 420)).toFixed(3)})`; g.lineWidth = 1.25; g.stroke(); } }
+      if (now < landing.until) refresh(); else { for (const q of landing.list) delete q.landAt; landing = null; }
+    }
   }
 }
 
@@ -514,7 +533,7 @@ async function addVideoFrames(files, grp) {
   const first = S.photos.indexOf(photos.find(p => !p.placed));
   if (S.mode === 'align' && first >= 0) { S.cur = first; S.zoom = 1; S.panX = S.panY = 0; }
   // 全自动: 不用先对一帧. 帧太少 (起不来) 才退回「对好一帧, 其余跟上」
-  if (auto.start(g)) toast(t('auto.startFull', { n: photos.length }), 9000);
+  if (auto.start(g)) { if (!(fx && fx.on)) toast(t('auto.startFull', { n: photos.length }), 9000); }      // 开着「分析过程」时画面上自己会说在做什么
   else toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
   refresh();
 }
@@ -1094,7 +1113,12 @@ function syncUI() {
   cls($('status'), 'busy', busy);
   txt($('statusText'), statusMsg || (run ? t('auto.status') : arcBusy ? t('status.arcs') : t('status.ready')));
   hid($('autoBar'), !run);
-  if (run) { txt($('autoText'), t(run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'sky' || run.stage === 'ring' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
+  if (run) {
+    txt($('autoCancel'), t(run.stage === 'show' ? 'auto.skip' : 'auto.cancel'));
+    hid($('autoFx'), !fx || run.stage === 'show');
+    if (fx) txt($('autoFx'), t(fx.on ? 'auto.fxHide' : 'auto.fxShow'));
+  }
+  if (run) { txt($('autoText'), t(run.stage === 'show' ? 'auto.stShow' : run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'sky' || run.stage === 'ring' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !nPlaced);
   // ① 辅助线
@@ -1297,6 +1321,7 @@ function bind() {
   $('swPlaced').addEventListener('change', e => { S.aids.showPlaced = e.target.checked; save(); refresh(); });
   $('btnPlace').addEventListener('click', place);
   $('autoCancel').addEventListener('click', () => auto.cancel());
+  $('autoFx').addEventListener('click', () => { if (fx) fx.toggle(); refresh(); });
   $('btnUnplace').addEventListener('click', unplace);
   $('btnUnplace2').addEventListener('click', unplace);
   $('btnRemove').addEventListener('click', removePhoto);
@@ -1400,8 +1425,10 @@ if (R.ok) {
   R.onLost = () => setStatus(t('status.gpuLost'));
   R.onRestore = () => { reuploadAll(); };
 }
+// 分析过程的画面 (视频自动对齐时盖在舞台上); #nofx = 不要 (测试用)
+const fx = FLAGS.has('nofx') ? null : createScanFx({ canvas: $('fx'), t, storeKey: STORE_FX, onChange: vis => { cls(plot, 'fx-on', vis); if (vis) { clearTimeout(toastTimer); $('toast').hidden = true; } refresh(); } });
 const auto = createAuto({
-  S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed,
+  S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed, fx, land,
   // 这组视频帧之外已经有照片放上天球 → 太阳高度已经定了, 自动对齐不改它
   sunFixed: g => (S.photos.some(p => p.placed && p.vg !== g) ? S.sun.alt : null),
   // 自动认出的太阳高度 (取到 0.1°: 正好落在预先算好的晕弧上)
@@ -1420,4 +1447,4 @@ refresh();
 if (!R.ok) toast(t('toast.noGL'), 12000);
 else if (FLAGS.has('tour') || (!tourSeen && !FLAGS.has('notour'))) setTimeout(() => tour.open(0), 500);
 // 自动测试 / 调试用的入口 (不是公开接口)
-window.__stitch = { IS_TOUCH, isPhone, S, refresh, requestArcs, arcLines, get baked() { return baked; }, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, auto, get R() { return R; }, get exported() { return exported; } };
+window.__stitch = { IS_TOUCH, isPhone, S, refresh, requestArcs, arcLines, get baked() { return baked; }, place, unplace, setMode, addSamples, addFiles, doExport, alignMapFor, panoMap, curMap, arcData, preset, exportDims, tour, video, auto, fx, get R() { return R; }, get exported() { return exported; } };

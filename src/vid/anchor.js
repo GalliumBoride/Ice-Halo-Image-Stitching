@@ -201,7 +201,7 @@ export function finishSky(sky) {
 }
 
 /** 天空图上取值 (θ, φ 度; 双线性). 没数据返回 NaN */
-function skyAt(M, th, ph) {
+export function skyAt(M, th, ph) {
   const { nT, nP, dT, dP } = SKY, ft = th / dT - 0.5, fp = ph / dP;
   let t0 = Math.floor(ft); const at = ft - t0; if (t0 < 0) t0 = 0; if (t0 >= nT - 1) return NaN;
   let p0 = Math.floor(fp); const ap = fp - p0; p0 = ((p0 % nP) + nP) % nP; const p1 = (p0 + 1) % nP;
@@ -272,7 +272,7 @@ export function ringEdge(acc) {
 /**
  * 用 22° 晕的圆心校正太阳的位置. 过曝亮斑的重心会被旁边的薄云、镜头眩光带偏零点几度, 晕的内缘是个几何上的圆, 更可靠.
  * 在天空图上每 15° 一个方向量内缘到 (现在认为的) 太阳的距离 θ(φ) ≈ θ0 + a·cos φ + b·sin φ → 真正的圆心在 (a, b) 处.
- * 返回 { S (校正后的太阳方向), shift (度), radius (θ0), n (用上的方向数), rms } 或 null (没有清楚的 22° 晕).
+ * 返回 { S (校正后的太阳方向), shift (度), radius (θ0), n (用上的方向数), rms, pts (用上的内缘点 [{ phi 弧度, th 度 }]), c (拟合的三个系数) } 或 null (没有清楚的 22° 晕).
  */
 export function ringCentre(M) {
   const { nP, dT, dP } = SKY, nSec = 24, per = Math.round(360 / nSec / dP), t0 = Math.round(17 / dT), t1 = Math.round(27 / dT), pts = [];
@@ -307,7 +307,7 @@ export function ringCentre(M) {
   const a = fit.c[1], b = fit.c[2], shift = Math.hypot(a, b);
   if (shift > 1.5) return null;
   const { S, e1, e2 } = M;
-  return { S: unit([S[0] + D2R * (a * e1[0] + b * e2[0]), S[1] + D2R * (a * e1[1] + b * e2[1]), S[2] + D2R * (a * e1[2] + b * e2[2])]), shift, radius: fit.c[0], n: fit.n, rms: fit.rms };
+  return { S: unit([S[0] + D2R * (a * e1[0] + b * e2[0]), S[1] + D2R * (a * e1[1] + b * e2[1]), S[2] + D2R * (a * e1[2] + b * e2[2])]), shift, radius: fit.c[0], n: fit.n, rms: fit.rms, pts: use, c: fit.c };
 }
 
 // ── 天顶: 左右对称轴 + 幻日环 ─────────────────────────────────────────────
