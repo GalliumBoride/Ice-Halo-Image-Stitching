@@ -14,6 +14,7 @@ import { bakedTable } from '../baked.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
 import { computeMatch, luminanceOf } from './gains.js';
 import { describe } from './describe.js';
+import { USM_DEFAULT } from './proc.js';
 import { t, tMap, setLang, detectLang, applyI18n, LANGS, lang, has } from './i18n.js';
 import { SAMPLES, SAMPLE_SUN, renderSample } from './samples.js';
 import { createTour } from './tour.js';
@@ -78,6 +79,8 @@ const S = {
   aids: { opacity: 1, enhance: false, showPlaced: true, peek: false },
   tool: 'move', brush: 48, pickSun: false, space: false, moveMode: 'sky', touchTarget: 'guides', fovEdge: 'long',
   exp: { aspect: '1:1', size: 4096, blend: 'feather', feather: 0.3, exposure: true, wb: true, lines: false, fmt: 'png', quality: 95 },
+  // 图片处理 (proc.js): 先 USM, 再 B−R; 只改画面和导出, 不改照片
+  proc: { usm: false, amount: USM_DEFAULT.amount, radius: USM_DEFAULT.radius, br: false, brMode: 'scr' },
 };
 let remembered = {};                    // 照片标识 → 上次的相机 (自动保存 / 项目文件), 再次添加同一张照片时套用
 let R = null;                           // GPU 渲染器
@@ -91,6 +94,7 @@ const placedList = () => S.photos.filter(p => p.placed);
 const panoList = () => S.photos.filter(p => p.placed && p.visible);
 const gainOf = p => (S.exp.exposure ? (p.autoGain || 1) : 1) * Math.pow(2, p.ev || 0);
 const tintOf = p => (S.exp.wb && p.autoTint) || null;          // 白平衡 [红, 绿, 蓝]; null = 不改
+const procOf = () => ({ usm: S.proc.usm ? { amount: S.proc.amount, radius: S.proc.radius } : null, br: S.proc.br ? S.proc.brMode : null });
 const keyOf = (name, w, h) => `${name}|${w}x${h}`;
 
 // ---------------------------------------------------------------- 小工具: 只在值变了时才写 DOM
@@ -132,6 +136,8 @@ function panoFrame() {
 const panoMap = () => viewMap(S.view, panoFrame());
 const curMap = () => (S.mode === 'align' && cur() ? alignMapFor(cur()) : panoMap());
 
+/** 开着的处理, 按做的先后: 'USM + B−R' / 'USM' / 'B−R' / '' */
+const procWhat = () => [S.proc.usm ? 'USM' : '', S.proc.br ? 'B−R' : ''].filter(Boolean).join(' + ');
 function exportDims() {
   const [aw, ah] = aspectOf(S.exp.aspect), long = S.exp.size;
   return aw >= ah ? [long, Math.round(long * ah / aw)] : [Math.round(long * aw / ah), long];
@@ -320,10 +326,10 @@ function sceneNow() {
     const layers = [];
     if (S.aids.showPlaced) for (const q of S.photos) if (q.placed && q.visible && q !== P) layers.push({ photo: q, gain: gainOf(q), tint: tintOf(q), alpha: 0.92 });
     layers.push({ photo: P, gain: gainOf(P), tint: P.placed ? tintOf(P) : null, alpha: S.aids.opacity, enh: S.aids.enhance ? 1 : 0 });
-    return { map: alignMapFor(P), layers, blend: 'over', feather: 0.3 };
+    return { map: alignMapFor(P), layers, blend: 'over', feather: 0.3, proc: procOf() };
   }
   const now = landing ? performance.now() : 0;
-  return { map: panoMap(), layers: panoList().filter(q => !(landing && q.landAt > now)).map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+  return { map: panoMap(), layers: panoList().filter(q => !(landing && q.landAt > now)).map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather, proc: procOf() };
 }
 /**
  * 视频自动对齐完成: 刚放上的帧按拍摄先后依次出现 (一两秒), 每一帧出现时描一下边.
@@ -935,7 +941,7 @@ async function doExport() {
   const canvas = document.createElement('canvas');
   canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d'), map = viewMap(S.view, [0, 0, W, H]);
-  const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather };
+  const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather, proc: procOf() };
   await R.exportTiles(scene, W, H, (img, x, y) => g.putImageData(img, x, y), p => { $('expPct').textContent = Math.round(p * 100) + '%'; setStatus(t('status.export', { p: Math.round(p * 100) })); });
   if (S.exp.lines) drawGuides(g, map, W, H, Math.max(1, W / frameRect()[2]));
   const jpeg = S.exp.fmt === 'jpeg';
@@ -945,6 +951,7 @@ async function doExport() {
   const doc = describe({
     file, W, H, sunAlt: S.sun.alt, view: { ...S.view }, date: new Date(), blend: R.float ? S.exp.blend : 'over', feather: S.exp.feather,
     exposure: S.exp.exposure ? 'auto' : 'off', wb: S.exp.wb ? 'auto' : 'off', guides: S.exp.lines,
+    proc: { usm: S.proc.usm ? { amount: S.proc.amount, radius: S.proc.radius, px: S.proc.radius * map.K * Math.PI / 180 } : null, br: S.proc.br ? S.proc.brMode : null },
     photos: list.map(p => ({ name: p.name, lens: p.lens, scale: p.scale, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
   }, lang() === 'en' ? 'en' : 'zh');
   if (exported && exported.url) URL.revokeObjectURL(exported.url);
@@ -974,7 +981,7 @@ function settingsData() {
   return {
     sun: { alt: S.sun.alt }, lastLens: S.lastLens,
     guides: { on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(c => ({ path: c.path, mode: c.mode })), width: G.width, opacity: G.opacity },
-    view: S.view, exp: S.exp, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced }, moveMode: S.moveMode, fovEdge: S.fovEdge,
+    view: S.view, exp: S.exp, proc: S.proc, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced }, moveMode: S.moveMode, fovEdge: S.fovEdge,
   };
 }
 function applySettings(d) {
@@ -990,6 +997,12 @@ function applySettings(d) {
   if (Number.isFinite(g.opacity)) G.opacity = clamp(g.opacity, 0.2, 1);
   if (d.view && LENS[d.view.lens]) Object.assign(S.view, { lens: d.view.lens, fov: clamp(+d.view.fov || 180, 10, 360), az: +d.view.az || 0, el: clamp(+d.view.el || 0, -90, 90), roll: +d.view.roll || 0 });
   if (d.exp) for (const k of Object.keys(S.exp)) if (d.exp[k] !== undefined && typeof d.exp[k] === typeof S.exp[k]) S.exp[k] = d.exp[k];
+  if (d.proc) {
+    const q = d.proc;
+    S.proc.usm = !!q.usm; S.proc.br = !!q.br; S.proc.brMode = q.brMode === 'fixed' ? 'fixed' : 'scr';
+    if (Number.isFinite(q.amount)) S.proc.amount = clamp(q.amount, 50, 500);
+    if (Number.isFinite(q.radius)) S.proc.radius = clamp(q.radius, 0.5, 6);
+  }
   if (d.aids) { S.aids.enhance = !!d.aids.enhance; S.aids.showPlaced = d.aids.showPlaced !== false; }
   if (d.lastLens && PHOTO_LENSES.includes(d.lastLens)) S.lastLens = d.lastLens;
   if (d.moveMode === 'sky' || d.moveMode === 'screen') S.moveMode = d.moveMode;
@@ -1217,6 +1230,16 @@ function syncUI() {
   dis($('btnExport'), !nPlaced);
   txt($('exportNote'), R && R.ok && !R.float && S.exp.blend === 'feather' ? t('s5.noFloat') : t('s5.note'));
   txt($('sum5'), nPlaced ? `${ew} × ${eh}` : '');
+  if (S.proc.usm || S.proc.br) html($('exportProc'), t('s5.procOn', { what: procWhat() })); hid($('exportProc'), !(S.proc.usm || S.proc.br));
+  // 图片处理
+  const Pr = S.proc;
+  chk($('swUsm'), Pr.usm); chk($('swBR'), Pr.br);
+  hid($('rowUsmAmt'), !Pr.usm); hid($('rowUsmRad'), !Pr.usm); hid($('rowBrMode'), !Pr.br);
+  val($('usmAmt'), Pr.amount); txt($('usmAmtOut'), `${Math.round(Pr.amount)}%`);
+  val($('usmRad'), Pr.radius); txt($('usmRadOut'), `${Pr.radius.toFixed(1)}°`);
+  for (const b of $('brSeg').children) cls(b, 'on', b.dataset.v === Pr.brMode);
+  txt($('procNote'), Pr.br ? t(Pr.brMode === 'fixed' ? 'sp.fixedNote' : 'sp.scrNote') : t('sp.intro'));
+  txt($('sumProc'), procWhat());
   // 画面
   for (const b of $('modeSeg').children) { cls(b, 'on', b.dataset.v === S.mode); if (b.dataset.v === 'pano') dis(b, !nPlaced); if (b.dataset.v === 'align') dis(b, !n); }
   hid($('empty'), n > 0);
@@ -1246,7 +1269,7 @@ function bind() {
     applyTexts(); buildChips(); if (tour) tour.relocalize(); refresh();
   });
   // 步骤折叠
-  for (const id of ['step1', 'step2', 'step3', 'step4', 'step5'])
+  for (const id of ['step1', 'step2', 'step3', 'step4', 'step5', 'stepProc'])
     $(id).querySelector('.step-head').addEventListener('click', () => {
       if ($(id).classList.contains('locked')) { toast(t('toast.needPlaced')); return; }
       setOpen(id, !$(id).classList.contains('open'));
@@ -1354,6 +1377,12 @@ function bind() {
   $('outSize').addEventListener('change', e => { S.exp.size = +e.target.value; save(); refresh(); });
   $('quality').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 50 && v <= 100) { S.exp.quality = v; save(); } });
   $('btnExport').addEventListener('click', doExport);
+  // 图片处理
+  $('swUsm').addEventListener('change', e => { S.proc.usm = e.target.checked; save(); refresh(); });
+  $('swBR').addEventListener('change', e => { S.proc.br = e.target.checked; save(); refresh(); });
+  $('usmAmt').addEventListener('input', e => { S.proc.amount = +e.target.value; save(); refresh(); });
+  $('usmRad').addEventListener('input', e => { S.proc.radius = +e.target.value; save(); refresh(); });
+  seg('brSeg', v => { S.proc.brMode = v === 'fixed' ? 'fixed' : 'scr'; });
   $('btnExportTop').addEventListener('click', () => { if (S.mode !== 'pano') setMode('pano'); if (placedList().length) { setOpen('step5', true); $('step5').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } });
   // 画面
   seg('modeSeg', v => setMode(v));

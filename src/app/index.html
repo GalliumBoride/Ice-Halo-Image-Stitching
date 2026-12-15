@@ -279,6 +279,30 @@
         </div>
         <button class="btn primary big" id="btnExport" data-i18n="s5.go">Export panorama</button>
         <p class="note" id="exportNote" data-i18n="s5.note">The dashed frame on the picture is what gets exported.</p>
+        <p class="note" id="exportProc" hidden></p>
+      </div>
+    </section>
+
+    <section class="step" id="stepProc">
+      <button class="step-head" type="button" aria-expanded="false">
+        <span class="step-num ico"><svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10.5" cy="4.5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="11.5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></span><h2 data-i18n="sp.title">Image processing</h2><span class="step-sum" id="sumProc"></span><i class="chev"></i>
+      </button>
+      <div class="step-body">
+        <label class="switch" data-i18n-title="sp.usmTitle"><input type="checkbox" id="swUsm"><span class="sw"></span><span data-i18n="sp.usm">USM sharpening</span></label>
+        <div class="field" id="rowUsmAmt" hidden>
+          <label for="usmAmt" data-i18n="sp.amount">Amount</label>
+          <input type="range" id="usmAmt" min="50" max="500" step="10" value="500"><output id="usmAmtOut">500%</output>
+        </div>
+        <div class="field" id="rowUsmRad" hidden>
+          <label for="usmRad" data-i18n="sp.radius">Radius</label>
+          <input type="range" id="usmRad" min="0.5" max="6" step="0.1" value="2"><output id="usmRadOut">2.0°</output>
+        </div>
+        <label class="switch" data-i18n-title="sp.brTitle"><input type="checkbox" id="swBR"><span class="sw"></span><span data-i18n="sp.br">B−R (blue minus red)</span></label>
+        <div class="field" id="rowBrMode" hidden>
+          <label data-i18n="sp.weights">Weights</label>
+          <div class="seg mini" id="brSeg"><button data-v="scr" data-i18n="sp.scr">From the sky</button><button data-v="fixed" data-i18n="sp.fixed">Fixed</button></div>
+        </div>
+        <p class="note" id="procNote"></p>
       </div>
     </section>
   </aside>

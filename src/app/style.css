@@ -151,6 +151,8 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 }
 .step.active .step-num { border-color: var(--accent); color: var(--accent-text); }
 .step.done .step-num { border-color: var(--ok); background: var(--ok); color: #fff; }
+.step-num.ico { border-style: dashed; }
+.step.open .step-num.ico { border-color: var(--accent); border-style: solid; color: var(--accent-text); }
 .step-sum { margin-left: auto; min-width: 0; color: var(--ink-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .chev { flex: none; width: 7px; height: 7px; margin: 0 3px 0 4px; border-right: 1.5px solid var(--ink-3); border-bottom: 1.5px solid var(--ink-3); transform: rotate(-45deg); transition: transform .15s; }
 .step.open .chev { transform: rotate(45deg); }

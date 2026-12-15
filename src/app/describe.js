@@ -29,7 +29,8 @@ const evText = p => { const e = Math.log2(Math.max(1e-6, p.gain)) + (p.ev || 0);
 
 /**
  * info = { file, W, H, sunAlt, view: { lens, fov, az, el, roll }, photos: [{ name, lens, fov, w, h, az, el, roll, gain, ev, masked }],
- *          blend, feather, exposure, guides: bool, date: Date }
+ *          blend, feather, exposure, guides: bool, date: Date,
+ *          proc: { usm: { amount (%), radius (度), px } | null, br: 'scr' | 'fixed' | null } }
  * 返回 { text, facts: [[名称, 值], …] }
  */
 export function describe(info, lang = 'en') {
@@ -116,6 +117,10 @@ export function describe(info, lang = 'en') {
     line(`  曝光: ${info.exposure === 'auto' ? '按重叠区域的亮度自动匹配' : '不做自动匹配'}`);
     line(`  白平衡: ${info.wb === 'auto' ? '按重叠区域的颜色自动匹配 (只改偏色, 不改亮度)' : '不做自动匹配'}`);
     if (info.guides) line('  辅助线已画在图上。');
+    const P = info.proc || {};
+    if (P.usm) line(`  USM 锐化: 强度 ${Math.round(P.usm.amount)}%, 半径 (高斯的 σ) ${P.usm.radius.toFixed(1)}° 天空 (图中心约 ${Math.round(P.usm.px)} 像素)`);
+    if (P.br) line(P.br === 'fixed' ? '  B−R (蓝减红): IceHaloStacker 的固定权重, 红 −170%, 绿 +50%, 蓝 +200%; 输出灰度图' : '  B−R (蓝减红): 权重按每一片天空的颜色拟合 (天空颜色回归, Ayatsuka 2024), 窗口约 ±40°; 输出灰度图');
+    if (P.usm || P.br) line('  图片处理的顺序同 IceHaloStacker: 先 USM, 再 B−R; 在 sRGB 上做。');
     line();
     line('由 Ice Halo Image Stitching 生成');
     line('https://github.com/GalliumBoride/Ice-Halo-Image-Stitching');
@@ -201,6 +206,10 @@ export function describe(info, lang = 'en') {
     line(`  Exposure: ${info.exposure === 'auto' ? 'matched automatically from the brightness in the overlaps' : 'no automatic matching'}`);
     line(`  White balance: ${info.wb === 'auto' ? 'matched automatically from the colour in the overlaps (changes the\n  colour cast only, not the brightness)' : 'no automatic matching'}`);
     if (info.guides) line('  The guide lines are drawn on the image.');
+    const P = info.proc || {};
+    if (P.usm) line(`  USM sharpening: amount ${Math.round(P.usm.amount)} %, radius (the Gaussian's sigma) ${P.usm.radius.toFixed(1)}° of sky\n  (about ${Math.round(P.usm.px)} px at the centre of the image)`);
+    if (P.br) line(P.br === 'fixed' ? "  B−R (blue minus red): IceHaloStacker's fixed weights, red −170 %, green +50 %,\n  blue +200 %; a grey image" : '  B−R (blue minus red): weights fitted to the sky part by part (Sky-Color\n  Regression, Ayatsuka 2024), window about ±40°; a grey image');
+    if (P.usm || P.br) line('  Processing as IceHaloStacker does it: USM first, then B−R, on the sRGB values.');
     line();
     line('Made with Ice Halo Image Stitching');
     line('https://github.com/GalliumBoride/Ice-Halo-Image-Stitching');

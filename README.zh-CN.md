@@ -87,6 +87,7 @@
 - 混合：羽化或覆盖。曝光匹配只比较照片重叠处的亮度，所以含太阳的那张不会被错误地拉暗。白平衡匹配用同样的办法拉平偏色（红、绿、蓝分开算），自动白平衡拍的视频帧和手机照片用得上。
 - 每张照片的亮度、叠放顺序，以及擦除／恢复笔刷。
 - 最大导出 8192 像素（PNG 或 JPEG），可以把辅助线一起画进去。
+- **图片处理**（左栏最下面），用来看弱晕，做法照 HaloCam 网站（那边又是照 IceHaloStacker）（`src/app/proc.js`，着色器在 `src/app/gl.js`）：先 **USM**（非锐化掩模：原图 + 强度 ×（原图 − 模糊后的图）；默认 500%，半径 2° 天空），再 **B−R**（蓝减红，输出一张灰度图）。B−R 的权重两种：按每一片天空的颜色拟合（天空颜色回归 SCR，Ayatsuka 2024；窗口 ±40° 天空；默认用这个，因为固定权重会让大多数相机的蓝天一片白），或者 IceHaloStacker 的固定权重（红 −170%、绿 +50%、蓝 +200%）。只改画面（对齐和全景视图都生效）和导出的图，不改照片本身。半径和窗口都按天空的度数算，所以屏幕上和导出的一样；模糊和拟合先在整幅图的小图上算好，大图分块导出时块与块之间没有接缝。和 HaloCam 网站自己的 Python（`stackwork.py`）拿同一张导出图逐像素比过：USM 中位差 1.9/255（相关 0.998），固定权重的 B−R 1.9（0.993）。按天空拟合的差大一些（中位 11），几乎都来自一处有意的改动：这里的模糊不算全景里没有照片的地方，HaloCam 的代码会把镜头圆外的黑也模糊进来，边上出一圈亮边，再进了拟合。
 - **导出的说明文字**用大白话写清楚：这张全景图是什么投影，太阳、天顶、地平线在哪个像素，怎样在图上量角度，在冰晕模拟软件里填哪些值就能对上它，以及每张照片是怎么放的。
 - 保存和打开项目。对齐结果也会记在浏览器里：再次添加同样的照片，它们会自动回到原位。
 - 英文和中文界面。浏览器首选中文或时区在中国的访客，打开时默认中文；手动选过的语言会记住。
@@ -102,7 +103,7 @@ npm run test:baked # 存的弧与引擎在随机太阳高度下对账
 npm run serve      # 可选的本地预览
 ```
 
-`tools/steps-flow.mjs`、`tools/steps-v2.mjs` 和 `tools/steps-phone.mjs`（390 × 844，真的触摸事件）用无头 Chrome 测试构建好的页面（`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`）：用三张真实相机已知的合成照片走完整个流程，以及每种拖动和滚轮手势、视频拆帧和整个教程。`tools/steps-video-auto.mjs` 用你自己的一段真实视频在页面里跑视频全自动拼接（`VIDEO=<路径> node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs`；加 `TRUTH=<json>` 会逐帧与已知的相机朝向比，`CANCEL=1` 测「取消后亲手对一帧」）；`tools/steps-fx.mjs`（同样用 `VIDEO=`）在上面说的分析画面的每个阶段截一张图，也能对比开关它时的用时（`SHOTS=0`、`NOFX=1`）；`BIG=1 node tools/test-vid.mjs` 按页面实际用的 640 像素重跑合成天空的检查。网址加 `#fresh,notour` 可以不读存档、不弹教程（再加 `nofx` 则不显示分析画面）。
+`tools/steps-flow.mjs`、`tools/steps-v2.mjs` 和 `tools/steps-phone.mjs`（390 × 844，真的触摸事件）用无头 Chrome 测试构建好的页面（`node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-v2.mjs`）：用三张真实相机已知的合成照片走完整个流程，以及每种拖动和滚轮手势、视频拆帧和整个教程。`tools/steps-video-auto.mjs` 用你自己的一段真实视频在页面里跑视频全自动拼接（`VIDEO=<路径> node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-video-auto.mjs`；加 `TRUTH=<json>` 会逐帧与已知的相机朝向比，`CANCEL=1` 测「取消后亲手对一帧」）；`tools/steps-fx.mjs`（同样用 `VIDEO=`）在上面说的分析画面的每个阶段截一张图，也能对比开关它时的用时（`SHOTS=0`、`NOFX=1`）；`BIG=1 node tools/test-vid.mjs` 按页面实际用的 640 像素重跑合成天空的检查。`tools/steps-proc.mjs` 拿导出的图检查图片处理（输出是灰度、蓝天在中灰、6144 像素分块导出没有接缝、设置会记住）；加 `OUT=<文件夹>` 会把四张导出图存下来，用来和 HaloCam 的 Python 对账。网址加 `#fresh,notour` 可以不读存档、不弹教程（再加 `nofx` 则不显示分析画面）。
 
 ## 说明
 

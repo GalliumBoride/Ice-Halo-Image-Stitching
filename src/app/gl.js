@@ -1,8 +1,10 @@
 // GPU 渲染: 画面上每个像素 → 天空方向 → 每张照片里的像素. 屏幕预览与导出用的是同一个着色器, 所以所见即所得.
 //   累加缓冲 (线性光, 半浮点): 覆盖模式 = 自下而上 alpha 叠放; 羽化模式 = 按「离照片边缘的距离」加权平均.
 //   没有浮点渲染目标的设备退回 8 位、只做覆盖.
+//   图片处理 (USM、B−R) 开着时, 合成那一步换成 FS_PROC, 前面先在缩小的整幅图上算好模糊和 B−R 的回归参数.
 
 import { LENS, photoK, basis } from './geom.js';
+import { scrFit, MIX_FIXED, PROTECT, SCR_HALF_DEG, SCR_PPD } from './proc.js';
 const ONE3 = [1, 1, 1];
 
 const VS = `#version 300 es
@@ -118,6 +120,99 @@ void main() {
   o = uStraight > 0.5 ? vec4(c, a) : vec4(mix(uBg, c, a), 1.0);
 }`;
 
+// ---------------------------------------------------------------- 图片处理 (proc.js 有来历): 先 USM, 再 B−R, 都在 sRGB 上做
+// 累加缓冲 → 预乘的 sRGB (缩小的图, 给模糊用)
+const FS_PREP = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uAcc0, uAcc1;
+uniform int uMode;
+uniform float uLinear;
+out vec4 o;
+${COMMON}
+void main() {
+  ivec2 ip = ivec2(gl_FragCoord.xy);
+  vec4 a0 = texelFetch(uAcc0, ip, 0);
+  float a = uMode == 0 ? clamp(a0.a, 0.0, 1.0) : clamp(texelFetch(uAcc1, ip, 0).r, 0.0, 1.0);
+  vec3 c = a0.a > 1e-6 ? a0.rgb / a0.a : vec3(0.0);
+  if (uLinear > 0.5) c = toSrgb(c);
+  o = vec4(clamp(c, 0.0, 1.0) * a, a);
+}`;
+
+// 一维高斯 (预乘的颜色和 alpha 一起模糊; 图外的格子当没有照片: 取的时候再除以模糊后的 alpha)
+const FS_BLUR = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uSrc;
+uniform ivec2 uDir;
+uniform float uSig;
+uniform int uR;
+out vec4 o;
+void main() {
+  ivec2 ip = ivec2(gl_FragCoord.xy), sz = textureSize(uSrc, 0);
+  vec4 s = vec4(0.0); float ws = 0.0;
+  for (int k = -uR; k <= uR; k++) {
+    float w = exp(-0.5 * float(k * k) / (uSig * uSig));
+    ws += w;
+    ivec2 q = ip + uDir * k;
+    if (q.x < 0 || q.y < 0 || q.x >= sz.x || q.y >= sz.y) continue;
+    s += w * texelFetch(uSrc, q, 0);
+  }
+  o = s / ws;
+}`;
+
+// 合成 + USM + 色噪保护 + B−R.  模糊图和回归参数都铺在整幅图上, 按片元在整幅图里的位置去取 (分块导出没有接缝)
+const FS_PROC = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D uAcc0, uAcc1, uBlur, uScr;
+uniform int uMode, uBR;             // uBR: 0 不做, 1 固定权重, 2 按天空回归
+uniform float uLinear, uStraight, uAmt, uProt;
+uniform vec3 uBg;
+uniform vec4 uFrag, uMix;
+uniform vec2 uMapSize;
+out vec4 o;
+${COMMON}
+const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
+vec2 mapUV(vec2 fc) {
+  vec2 p = vec2(fc.x * uFrag.x + uFrag.y, uFrag.w - fc.y * uFrag.z);
+  return vec2(p.x / uMapSize.x, 1.0 - p.y / uMapSize.y);
+}
+vec4 at(ivec2 ip) {
+  ip = clamp(ip, ivec2(0), textureSize(uAcc0, 0) - 1);
+  vec4 a0 = texelFetch(uAcc0, ip, 0);
+  float a = uMode == 0 ? clamp(a0.a, 0.0, 1.0) : clamp(texelFetch(uAcc1, ip, 0).r, 0.0, 1.0);
+  vec3 c = a0.a > 1e-6 ? a0.rgb / a0.a : vec3(0.0);
+  if (uLinear > 0.5) c = toSrgb(c);
+  c = clamp(c, 0.0, 1.0);
+  if (uAmt > 0.0) {
+    vec4 b = texture(uBlur, mapUV(vec2(ip) + 0.5));
+    if (b.a > 1e-3) c = clamp(c + uAmt * (c - b.rgb / b.a), 0.0, 1.0);
+  }
+  return vec4(c, a);
+}
+void main() {
+  ivec2 ip = ivec2(gl_FragCoord.xy);
+  vec4 x = at(ip);
+  vec3 c = x.rgb;
+  if (uBR > 0) {
+    if (uProt > 0.0) {
+      float l = dot(c, LUM); vec3 ch = vec3(0.0); float ws = 0.0;
+      for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+        float w = (i == 0 ? 1.0 : 0.45783) * (j == 0 ? 1.0 : 0.45783);      // σ 0.8 px
+        vec3 q = i == 0 && j == 0 ? c : at(ip + ivec2(i, j)).rgb;
+        ch += w * (q - dot(q, LUM)); ws += w;
+      }
+      c = clamp(l + (c - l) * (1.0 - uProt) + (ch / ws) * uProt, 0.0, 1.0);
+    }
+    float g;
+    if (uBR == 1) g = dot(uMix.xyz, c) + uMix.w;
+    else { vec4 s = texture(uScr, mapUV(gl_FragCoord.xy)); g = 2.5 * (s.x * c.b - c.r) + s.y * c.g + s.z; }
+    c = vec3(clamp(g, 0.0, 1.0));
+  }
+  o = uStraight > 0.5 ? vec4(c, x.a) : vec4(mix(uBg, c, x.a), 1.0);
+}`;
+
 function compile(gl, type, src) {
   const s = gl.createShader(type);
   gl.shaderSource(s, src); gl.compileShader(s);
@@ -158,6 +253,9 @@ export class Renderer {
     this.maxTex = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 8192);
     this.layer = program(gl, VS, FS_LAYER);
     this.resolve = program(gl, VS, FS_RESOLVE);
+    this.prep = program(gl, VS, FS_PREP);
+    this.blurP = program(gl, VS, FS_BLUR);
+    this.procP = program(gl, VS, FS_PROC);
     const vb = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vb);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -166,7 +264,10 @@ export class Renderer {
     gl.disable(gl.DEPTH_TEST);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     this.white = this._tex1(255);
-    this.acc = null;      // { fb, t0, t1, w, h }
+    this.accs = {};       // 累加缓冲, 按用途: full (画面 / 导出的一块), s1 (模糊用的小图), s2 (回归用的小图) → { fb, t0, t1, w, h }
+    this.rts = {};        // 处理用的单张目标: bA, bB (模糊, 来回), sOut (回归的小图, 8 位)
+    this.scrTex = {};     // 回归参数 (半浮点, 线性插值), 按前缀: '' 屏幕, 'x' 导出
+    // (导出分块之间页面还会刷新屏幕: 导出用自己的一套 (前缀 x), 不然屏幕会把导出的模糊图和回归参数换掉)
     this.out = null;      // 导出用的 8 位目标 { fb, t, w, h }
   }
 
@@ -210,10 +311,10 @@ export class Renderer {
 
   deleteTexture(t) { if (t) this.gl.deleteTexture(t); }
 
-  _target(w, h) {
-    const gl = this.gl;
-    if (this.acc && this.acc.w === w && this.acc.h === h) return this.acc;
-    if (this.acc) { gl.deleteFramebuffer(this.acc.fb); gl.deleteTexture(this.acc.t0); gl.deleteTexture(this.acc.t1); }
+  _target(w, h, key = 'full') {
+    const gl = this.gl, A = this.accs[key];
+    if (A && A.w === w && A.h === h) return A;
+    if (A) { gl.deleteFramebuffer(A.fb); gl.deleteTexture(A.t0); gl.deleteTexture(A.t1); }
     const mk = () => {
       const t = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, t);
@@ -229,19 +330,36 @@ export class Renderer {
     gl.drawBuffers(t1 ? [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1] : [gl.COLOR_ATTACHMENT0]);
     if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && this.float) {   // 说有浮点扩展却建不起来: 退回 8 位
       gl.deleteFramebuffer(fb); gl.deleteTexture(t0); gl.deleteTexture(t1);
-      this.float = false; this.acc = null;
-      return this._target(w, h);
+      this.float = false; this.accs[key] = null;
+      return this._target(w, h, key);
     }
-    this.acc = { fb, t0, t1, w, h };
-    return this.acc;
+    return (this.accs[key] = { fb, t0, t1, w, h });
+  }
+
+  /** 处理用的单张渲染目标 (float: 半浮点, 否则 8 位; 线性插值, 边上夹住) */
+  _rt(key, w, h, float) {
+    const gl = this.gl, A = this.rts[key];
+    if (A && A.w === w && A.h === h) return A;
+    if (A) { gl.deleteFramebuffer(A.fb); gl.deleteTexture(A.t); }
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, float && this.float ? gl.RGBA16F : gl.RGBA8, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    return (this.rts[key] = { fb, t, w, h });
   }
 
   /**
    * 累加所有图层.  scene = { map, layers: [{ photo, gain, alpha, enh }], blend: 'over' | 'feather', feather }
    * frag = [sx, ox, sy, oy] 把片元坐标换成画面坐标 (见着色器).
    */
-  _accumulate(scene, w, h, frag) {
-    const gl = this.gl, T = this._target(w, h), L = this.layer, u = L.u, M = scene.map;
+  _accumulate(scene, w, h, frag, key) {
+    const gl = this.gl, T = this._target(w, h, key), L = this.layer, u = L.u, M = scene.map;
     const feather = scene.blend === 'feather' && this.float;
     gl.bindFramebuffer(gl.FRAMEBUFFER, T.fb);
     gl.viewport(0, 0, w, h);
@@ -296,15 +414,102 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
+  /**
+   * 图片处理的准备: 整幅图 (画面坐标 W × H, 设备像素 w × h) 缩小后算 USM 的模糊和 B−R 的回归参数.
+   * scene.proc = { usm: { amount (%), radius (度) } | null, br: 'scr' | 'fixed' | null }.  不用处理时返回 null.
+   * 半径按画面中心每度多少像素换算 (各种投影在中心 dρ/dθ = K).
+   */
+  _procPrep(scene, W, H, w, h, pre = '') {
+    const P = scene.proc;
+    if (!P || (!P.usm && !P.br)) return null;
+    const gl = this.gl, M = scene.map, ppd = M.K * Math.PI / 180 * (w / W);   // 设备像素 / 度
+    const st = { amt: 0, br: P.br === 'fixed' ? 1 : P.br === 'scr' ? 2 : 0, blur: null, scr: null, W, H };
+    const full = (ws, hs) => [W / ws, 0, H / hs, H];
+    // USM 的模糊: σ (设备像素) = 半径 × 每度像素; 缩小 f 倍 (σ/3), 在小图上模糊, 取的时候线性插值放大
+    if (P.usm && P.usm.amount > 0) {
+      const sig = P.usm.radius * ppd;
+      if (sig >= 0.3) {
+        const f = Math.max(1, Math.floor(sig / 3), Math.ceil(Math.max(w, h) / 4096));
+        const ws = Math.max(4, Math.ceil(w / f)), hs = Math.max(4, Math.ceil(h / f)), ss = sig * ws / w;
+        const { T, feather } = this._accumulate(scene, ws, hs, full(ws, hs), pre + 's1');
+        const A = this._rt(pre + 'bA', ws, hs, true), B = this._rt(pre + 'bB', ws, hs, true);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.viewport(0, 0, ws, hs);
+        let u = this.prep.u; gl.useProgram(this.prep.p);
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.t0);
+        gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.t1 || this.white);
+        gl.uniform1i(u.uAcc0, 0); gl.uniform1i(u.uAcc1, 1); gl.uniform1i(u.uMode, feather ? 1 : 0); gl.uniform1f(u.uLinear, this.float ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        u = this.blurP.u; gl.useProgram(this.blurP.p);
+        gl.uniform1i(u.uSrc, 0); gl.uniform1f(u.uSig, ss); gl.uniform1i(u.uR, Math.ceil(3 * ss));
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, B.fb); gl.bindTexture(gl.TEXTURE_2D, A.t); gl.uniform2i(u.uDir, 1, 0); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, A.fb); gl.bindTexture(gl.TEXTURE_2D, B.t); gl.uniform2i(u.uDir, 0, 1); gl.drawArrays(gl.TRIANGLES, 0, 3);
+        st.amt = P.usm.amount / 100; st.blur = A.t;
+      }
+    }
+    // B−R 按天空回归: 每度约 1 像素的小图 (先做好 USM), 读回来拟合, 参数铺成一张纹理
+    if (st.br === 2) {
+      const f = Math.max(1, Math.round(ppd / SCR_PPD), Math.ceil(Math.max(w, h) / 400));
+      const ws = Math.max(2, Math.ceil(w / f)), hs = Math.max(2, Math.ceil(h / f));
+      const { T, feather } = this._accumulate(scene, ws, hs, full(ws, hs), pre + 's2');
+      const O = this._rt(pre + 'sOut', ws, hs, false);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, O.fb); gl.viewport(0, 0, ws, hs);
+      this._proc(T, feather, { ...st, br: 0 }, full(ws, hs), true, [0, 0, 0]);
+      const px = new Uint8Array(ws * hs * 4);
+      gl.readPixels(0, 0, ws, hs, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const fit = scrFit(px, ws, hs, Math.max(1, Math.round(SCR_HALF_DEG * ppd * ws / w)));
+      let tex = this.scrTex[pre];
+      if (!tex) {
+        tex = this.scrTex[pre] = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      if (fit) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, ws, hs, 0, gl.RGBA, gl.FLOAT, fit);
+      else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 1, 1, 0, gl.RGBA, gl.FLOAT, new Float32Array([1, 1, 0, 1]));
+      st.scr = tex;
+      (this.lastScr || (this.lastScr = {}))[pre || 'screen'] = { w: ws, h: hs, f, half: Math.max(1, Math.round(SCR_HALF_DEG * ppd * ws / w)), ppd, ok: !!fit };
+    }
+    return st;
+  }
+
+  /** 合成 + 处理, 画到当前绑定的目标. frag = 这块目标的片元 → 画面坐标 */
+  _proc(T, feather, st, frag, straight, bg) {
+    const gl = this.gl, u = this.procP.u;
+    gl.useProgram(this.procP.p);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.t0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, T.t1 || this.white);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, st.blur || this.white);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, st.scr || this.white);
+    gl.uniform1i(u.uAcc0, 0); gl.uniform1i(u.uAcc1, 1); gl.uniform1i(u.uBlur, 2); gl.uniform1i(u.uScr, 3);
+    gl.uniform1i(u.uMode, feather ? 1 : 0);
+    gl.uniform1i(u.uBR, st.br === 2 && !st.scr ? 0 : st.br);
+    gl.uniform1f(u.uLinear, this.float ? 1 : 0);
+    gl.uniform1f(u.uStraight, straight ? 1 : 0);
+    gl.uniform1f(u.uAmt, st.blur ? st.amt : 0);
+    gl.uniform1f(u.uProt, PROTECT);
+    gl.uniform3f(u.uBg, bg[0], bg[1], bg[2]);
+    gl.uniform4f(u.uFrag, frag[0], frag[1], frag[2], frag[3]);
+    gl.uniform4f(u.uMix, MIX_FIXED[0], MIX_FIXED[1], MIX_FIXED[2], MIX_FIXED[3]);
+    gl.uniform2f(u.uMapSize, st.W, st.H);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
   /** 画到屏幕. W, H = 画面的 CSS 像素尺寸 (scene.map 用的就是这个坐标) */
   render(scene, W, H, dpr, bg = [0.059, 0.075, 0.094]) {
     if (!this.ok || this.lost) return;
     const gl = this.gl, w = Math.max(1, Math.round(W * dpr)), h = Math.max(1, Math.round(H * dpr));
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
+    const st = this._procPrep(scene, W, H, w, h);
     const { T, feather } = this._accumulate(scene, w, h, [W / w, 0, H / h, H]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
-    this._resolve(T, feather, false, bg);
+    if (st) this._proc(T, feather, st, [W / w, 0, H / h, H], false, bg);
+    else this._resolve(T, feather, false, bg);
   }
 
   /**
@@ -323,16 +528,18 @@ export class Renderer {
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
       this.out = { fb, t, w: tile };
     }
+    const st = this._procPrep(scene, W, H, W, H, 'x');
     const buf = new Uint8Array(tile * tile * 4);
     const nx = Math.ceil(W / tile), ny = Math.ceil(H / tile);
     let done = 0;
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const tx = i * tile, ty = j * tile, tw = Math.min(tile, W - tx), th = Math.min(tile, H - ty);
-        const { T, feather } = this._accumulate(scene, tile, tile, [1, tx, 1, ty + tile]);
+        const { T, feather } = this._accumulate(scene, tile, tile, [1, tx, 1, ty + tile], 'xt');
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.out.fb);
         gl.viewport(0, 0, tile, tile);
-        this._resolve(T, feather, true, [0, 0, 0]);
+        if (st) this._proc(T, feather, st, [1, tx, 1, ty + tile], true, [0, 0, 0]);
+        else this._resolve(T, feather, true, [0, 0, 0]);
         // 片元 y 向上: 画面第 ty 行在缓冲的最上面一行 (tile − 1), 往下读 th 行
         gl.readPixels(0, tile - th, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, buf);
         const img = new ImageData(tw, th), row = tw * 4;
@@ -341,6 +548,8 @@ export class Renderer {
         if (onProgress) onProgress(++done / (nx * ny));
         await new Promise(r => setTimeout(r, 0));
       }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);      // 累加缓冲留着: 下一帧屏幕尺寸不同会自动重建
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    const A = this.accs.xt;                        // 导出一块的累加缓冲 (2048², 半浮点两张) 用完就放掉
+    if (A) { gl.deleteFramebuffer(A.fb); gl.deleteTexture(A.t0); gl.deleteTexture(A.t1); this.accs.xt = null; }
   }
 }
