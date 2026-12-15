@@ -1,6 +1,6 @@
 // 视频自动对齐自检: 一片合成的天空 (太阳、22° 晕、幻日环、云、地面), 相机扫过去拍成两个镜头 (中间一刀剪辑),
 // 画面上有一块固定不动的台标. 每帧的真实朝向已知 → 走一遍网页里的整条流程, 与真值比.
-//   node tools/test-vid.mjs
+//   node tools/test-vid.mjs            (BIG=1: 按网页里的 640 宽帧跑; RING=0: 全自动那一步不用 22° 晕定视场、约束朝向, 作对照)
 import { makeMap, unproject, basis, camFromBasis, aeOf, dirAE, R2D, D2R } from '../src/app/geom.js';
 import { features, staticMask } from '../src/vid/feat.js';
 import { registerRobust, register } from '../src/vid/register.js';
@@ -36,8 +36,11 @@ function sky(d) {
     return [g * 0.95, g * 0.97, g * 1.0];
   }
   let r = 0.20 + 0.08 * Math.cos(el * D2R), g = 0.30 + 0.08 * Math.cos(el * D2R), b = 0.48;
-  const glow = 0.9 * Math.exp(-th / 6), ring = Math.exp(-((th - 22.2) ** 2) / (2 * 0.7 ** 2));
-  const red = Math.exp(-((th - 21.8) ** 2) / (2 * 0.35 ** 2)), pc = 0.22 * Math.exp(-((el - 20) ** 2) / (2 * 0.5 ** 2));
+  // 22° 晕照真的样子画: 亮度升得最陡处在绿光的最小偏向角附近 (21.9°), 峰在 22.3°, 外侧拖着长尾巴; 内缘偏红 (红光 21.6°).
+  // (全自动那一步拿这条内缘当尺子定镜头的视场. 它量的是带通滤波后的画面, 读数比亮度本身最陡处靠里约 0.2° —
+  //  anchor.js 的 RING_EDGE = 21.7° 是在真实视频上对出来的读数; 这里的晕按物理位置画, 所以也顺带检验这个数.)
+  const glow = 0.9 * Math.exp(-th / 6), ring = th < 22.3 ? Math.exp(-((th - 22.3) ** 2) / (2 * 0.4 ** 2)) : Math.exp(-(th - 22.3) / 3);
+  const red = Math.exp(-((th - 21.6) ** 2) / (2 * 0.3 ** 2)), pc = 0.22 * Math.exp(-((el - 20) ** 2) / (2 * 0.5 ** 2));
   const cl = 0.3 * tex;                                                    // 云: 淡淡的明暗
   r += glow + 0.12 * ring + 0.08 * red + 0.6 * pc + cl; g += glow + 0.12 * ring + 0.6 * pc + cl; b += glow + 0.13 * ring - 0.03 * red + 0.6 * pc + cl;
   return [r, g, b];
@@ -153,9 +156,11 @@ const errOf = (C, i) => angleDeg(mul(C, tr(truth[i])));
 //   第一个镜头拍到了太阳 → 应该自己定出视场、太阳高度 (真值 20°) 和每帧的朝向; 第二个镜头没拍到太阳 → 应该留着不放.
 {
   t0 = Date.now();
-  const res = await autoAlign(localBackend(frames, W, H, skip));
-  console.log(`fully automatic: ${Date.now() - t0} ms; self-calibrated ${res.calib.lens} × ${res.calib.scale.toFixed(4)} (sharpness ${res.calib.sharp.toFixed(3)})` + (res.loopFix ? `, loops × ${res.loopFix.kappa.toFixed(4)}` : '') + (res.ringFix ? `, 22° ring × ${res.ringFix.factor.toFixed(4)}` : ''));
+  const res = await autoAlign(localBackend(frames, W, H, skip), { ring: process.env.RING !== '0' });      // RING=0: 不拿 22° 晕当尺子 (对照)
+  console.log(`fully automatic: ${Date.now() - t0} ms; self-calibrated ${res.calib.lens} × ${res.calib.scale.toFixed(4)} (sharpness ${res.calib.sharp.toFixed(3)})` + (res.loopFix ? `, loops × ${res.loopFix.kappa.toFixed(4)}` : '') + (res.ringFix ? `, 22° ring × ${res.ringFix.factor.toFixed(4)}` : '') + (res.ringSeen ? `; 22° halo as a ruler says ${res.ringSeen.lens} × ${res.ringSeen.scale.toFixed(4)} (±${res.ringSeen.rms.toFixed(3)}° over ${res.ringSeen.frames} frames) — ${res.ringCal ? 'used instead' : 'agrees, lens kept'}` : '; no clear 22° halo to check the lens with') + (res.ringPose ? `; halo constraints on ${res.ringPose.frames} frames, moved median ${res.ringPose.moved.toFixed(3)}°` : ''));
   check('auto: lens found', res.cam.lens === CAM.lens && Math.abs(res.cam.scale / CAM.scale - 1) < 0.03, `${res.cam.lens}, scale ${res.cam.scale.toFixed(4)} (truth ${CAM.lens} ${CAM.scale.toFixed(4)}: ${(100 * (res.cam.scale / CAM.scale - 1)).toFixed(2)}% off)`);
+  // 22° 晕这把尺子自己量到的视场 (合成天空里转动定的本来就准, 所以它只是印证, 不会被采用)
+  check('auto: the 22° halo as a ruler', process.env.RING === '0' || (!!res.ringSeen && Math.abs(res.ringSeen.scale / CAM.scale - 1) < 0.008 && !res.ringCal && !!res.ringPose), process.env.RING === '0' ? 'switched off' : res.ringSeen ? `${res.ringSeen.lens} × ${res.ringSeen.scale.toFixed(4)} (${(100 * (res.ringSeen.scale / CAM.scale - 1)).toFixed(2)}% off the truth), ${res.ringCal ? 'used' : 'agrees with the motion value, which is kept'}; ${res.ringPose ? res.ringPose.frames + ' frames held to their own halo' : 'no frame held to its halo'}` : 'no halo found');
   const s1 = res.shots.find(s => s.comp === res.comp[0]);
   check('auto: sun found in shot 1 only', res.shots.length === 1 && !!s1, `${res.shots.length} shot(s) located; shot 1 ${s1 ? 'located, sun seen in ' + s1.sun.frames + ' frames' + (s1.sun.shift != null ? ', moved ' + s1.sun.shift.toFixed(2) + '° to the centre of the 22° ring' : '') : 'not located'}`);
   if (s1) {

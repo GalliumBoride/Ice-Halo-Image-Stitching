@@ -36,10 +36,10 @@ export default async function (t) {
   }
   const ta = Date.now() - t0;
   console.log(`analysis + presentation: ${(ta / 1000).toFixed(1)} s, ${SHOTS ? n + ' screenshots' : 'no screenshots'}`);
-  if (SHOTS) for (const l of seen) console.log('  ' + l); else { const firstOf = name => seen.find(l => l.includes(' ' + name + '/')); console.log('  stage starts: ' + ['coarse', 'cost', 'adj', 'long', 'loop', 'sky', 'ring', 'show'].map(nm => { const l = firstOf(nm); return l ? nm + ' ' + l.split(' ')[0] : null; }).filter(Boolean).join(', ')); }
+  if (SHOTS) for (const l of seen) console.log('  ' + l); else { const firstOf = name => seen.find(l => l.includes(' ' + name + '/')); console.log('  stage starts: ' + ['coarse', 'cost', 'ringpts', 'adj', 'long', 'loop', 'sky', 'ring', 'show'].map(nm => { const l = firstOf(nm); return l ? nm + ' ' + l.split(' ')[0] : null; }).filter(Boolean).join(', ')); }
   for (let i = 0; i < 4; i++) { await snapTo(`tools/shots/${tag}-land-${i}.png`); await t.sleep(350); }
   await t.sleep(1500);
-  const end = JSON.parse(await t.ev(`JSON.stringify((() => { const s = __stitch, g = s.auto.groups[0], a = g.auto; return { state: g.state, placed: s.S.photos.filter(p => p.placed).length, n: s.S.photos.length, mode: s.S.mode, fxCanvasHidden: document.getElementById('fx').hidden, fxOn: document.getElementById('plot').classList.contains('fx-on'), landing: s.S.photos.filter(p => p.landAt).length, h: a && a.h, conf: a && a.conf, scale: g.cam && g.cam.scale, toast: document.getElementById('toast').textContent }; })())`));
+  const end = JSON.parse(await t.ev(`JSON.stringify((() => { const s = __stitch, g = s.auto.groups[0], a = g.auto; return { state: g.state, placed: s.S.photos.filter(p => p.placed).length, n: s.S.photos.length, mode: s.S.mode, fxCanvasHidden: document.getElementById('fx').hidden, fxOn: document.getElementById('plot').classList.contains('fx-on'), landing: s.S.photos.filter(p => p.landAt).length, motion: a && a.calib && +a.calib.scale.toFixed(4), ring: a && a.ringSeen && { scale: +a.ringSeen.scale.toFixed(4), rms: +a.ringSeen.rms.toFixed(3), frames: a.ringSeen.frames, used: !!a.ringCal }, loops: a && a.loopFix && +a.loopFix.kappa.toFixed(4), ringPose: a && a.ringPose && { frames: a.ringPose.frames, moved: +a.ringPose.moved.toFixed(2), max: +a.ringPose.movedMax.toFixed(2) }, h: a && a.h, conf: a && a.conf, scale: g.cam && g.cam.scale, toast: document.getElementById('toast').textContent }; })())`));
   console.log('end:', JSON.stringify(end));
   if (SHOTS) await t.shot(`tools/shots/${tag}-end.png`);
 }

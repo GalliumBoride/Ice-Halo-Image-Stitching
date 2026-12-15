@@ -32,9 +32,11 @@ function solveBanded(band, b, n, k) {
 
 /**
  * n 帧; links: [{ a, b, R (a → b), sigma (弧度) }]; anchors: Map(帧 → C).
+ * unary: [{ k, v, S, ang, sigma }] — 第 k 帧里相机坐标方向 v 上的那个点, 在世界里离方向 S 的角距应当是 ang (弧度).
+ *   (22° 晕的内缘点: 离太阳 21.7°. 这种约束只管「晕套不套得上」, 绕太阳转多少仍由帧间配准定.)
  * 返回 { C: 每帧的朝向或 null (接不到任何锚点), comp: 连通块编号, resid: 每条约束解完后的偏差 (度), iters }
  */
-export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20 } = {}) {
+export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary = null } = {}) {
   const comp = components(n, links), C = new Array(n).fill(null);
   const anchored = new Set([...anchors.keys()].map(i => comp[i]));
   // 初值: 从所有锚点同时出发, 沿约束一层层带过去 (先走跨度小的)
@@ -53,6 +55,7 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20 } = {})
   let nf = 0;
   for (let i = 0; i < n; i++) if (C[i] && !anchors.has(i) && anchored.has(comp[i])) id[i] = nf++;
   const use = links.filter(l => C[l.a] && C[l.b] && (id[l.a] >= 0 || id[l.b] >= 0));
+  const un = (unary || []).filter(u => C[u.k] && id[u.k] >= 0);
   const resOf = l => log(mul(tr(l.R), mul(C[l.b], tr(C[l.a]))));
   let iters = 0;
   if (nf && use.length) {
@@ -80,6 +83,14 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20 } = {})
             if (i >= j) add(i, j, v); else add(j, i, v);
           }
         }
+      }
+      for (const u of un) {
+        // 残差 r = ∠(Cᵀ·v, S) − ang;  C ← exp(δ)·C 时 ∠ 的变化 = δ · (v × C·S) / sin ∠
+        const Ck = C[u.k], S = u.S, v = u.v, sc = [Ck[0] * S[0] + Ck[1] * S[1] + Ck[2] * S[2], Ck[3] * S[0] + Ck[4] * S[1] + Ck[5] * S[2], Ck[6] * S[0] + Ck[7] * S[1] + Ck[8] * S[2]];
+        const J = [v[1] * sc[2] - v[2] * sc[1], v[2] * sc[0] - v[0] * sc[2], v[0] * sc[1] - v[1] * sc[0]], sn = Math.hypot(J[0], J[1], J[2]);
+        if (sn < 1e-6) continue;
+        const r = Math.atan2(sn, v[0] * sc[0] + v[1] * sc[1] + v[2] * sc[2]) - u.ang, w = 1 / u.sigma, z = r * r * w * w / (fScale * fScale), wt = w * w / Math.sqrt(1 + z), i0 = 3 * id[u.k];
+        for (let c = 0; c < 3; c++) { g[i0 + c] += wt * r * J[c] / sn; for (let d = 0; d <= c; d++) add(i0 + c, i0 + d, wt * J[c] * J[d] / (sn * sn)); }
       }
       for (let i = 0; i < N; i++) band[i * K + k] *= 1 + 1e-9;
       const rhs = new Float64Array(N);

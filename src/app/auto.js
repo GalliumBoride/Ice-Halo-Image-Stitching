@@ -23,7 +23,7 @@ import { I3 } from '../vid/rot.js';
 const CAP = 30;                         // 与 vidworker.js 相同
 const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
 // 进度条: 每个阶段占「剩下的」多少
-const SHARE = { coarse: 0.04, cost: 0.1, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
+const SHARE = { coarse: 0.04, cost: 0.1, ringpts: 0.06, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
 
 export function createAuto(api) {
   const { S, t } = api, fx = api.fx || null;
@@ -131,6 +131,16 @@ export function createAuto(api) {
         }), sky = newSky(Sd, Zp);
         for (const p of parts) if (p) for (let i = 0; i < sky.sum.length; i++) { sky.sum[i] += p.sum[i]; sky.wt[i] += p.wt[i]; }
         return sky;
+      },
+      // 每帧自己的 22° 晕内缘点 (pilot.js: 定镜头的尺度 / 给朝向加约束). 返回与 items 一一对应的 [{ k, pts }]
+      async ringPts(cam, items, wide) {
+        const cs = chunks(items, 4);
+        stage('ringpts', cs.length);
+        const parts = await spread(cs, c => ({ kind: 'ringPts', ks: c.map(it => it.k), cam, wide: !!wide, items: c.map(it => ({ k: it.k, C: it.C, S: it.S, Zp: it.Zp })) }),
+          (c, p) => { if (p) viz({ t: 'ringPts', cam, items: c.map((it, i) => ({ k: it.k, C: it.C, S: it.S, pts: p[i] ? p[i].pts : [] })) }); });
+        const out = [];
+        cs.forEach((c, ci) => c.forEach((it, i) => out.push(parts[ci] && parts[ci][i] ? parts[ci][i] : { k: it.k, pts: [] })));
+        return out;
       },
       async ring(cam, items) {
         const cs = chunks(items, 6);

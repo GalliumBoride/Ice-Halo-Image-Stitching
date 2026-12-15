@@ -3,7 +3,7 @@ import { features } from './feat.js';
 import { register, registerRobust } from './register.js';
 import { accepted } from './plan.js';
 import { NOMINAL, registerCoarse, meanCost } from './calib.js';
-import { newSky, splatSky, newRing, ringProfile } from './anchor.js';
+import { newSky, splatSky, newRing, ringProfile, frameRingPts } from './anchor.js';
 import { I3 } from './rot.js';
 
 /** frames: 每帧的 RGB (Uint8Array, w × h × 3); skip: 固定掩膜或 null */
@@ -30,5 +30,6 @@ export function localBackend(frames, w, h, skip = null) {
     },
     async sky(cam, S, Zp, items) { const sky = newSky(S, Zp); for (const it of items) splatSky(sky, feat(it.k), it.C, cam); return sky; },
     async ring(cam, items) { const acc = newRing(); for (const it of items) ringProfile(acc, feat(it.k), cam, it.x, it.y); return acc; },
+    async ringPts(cam, items, wide) { return items.map(it => ({ k: it.k, pts: frameRingPts(feat(it.k), it.C, cam, it.S, it.Zp, wide) })); },
   };
 }

@@ -3,6 +3,8 @@
 //   ② 配准: 相邻帧 + 隔得远的帧 → 每个镜头 (剪辑点之间的一段) 里各帧的相对朝向
 //   ③ 闭环: 转回原处 / 再次看到太阳的帧直接配上 → 既把环接上, 又反过来校准视场 (视场差 1%, 转一圈就差 3.6°)
 //   ④ 定到天上: 太阳、22° 晕、天顶 (anchor.js)
+//   有清楚的 22° 晕时它是最准的尺子: 配准之前先用它定镜头的尺度 (各帧自己量内缘, 圆心自己配), 解朝向时再要求
+//   每帧的内缘点都落在离太阳 21.7° 的圆上 — 太阳附近各帧的晕才叠得上 (只靠帧间配准, 一路接过去会错开零点几度到一两度).
 //   用户亲手对好一帧时 (given = 那一帧的镜头) 只做 ② ③, 视场以用户的为准.
 //
 // 后端 B: {
@@ -13,6 +15,7 @@
 //   reg(cam, jobs, chained, stage) → Promise<结果[]>,  jobs = [{ a, b, inits, robust }]; chained: 依次做, 上一对的结果也当初值
 //   sky(cam, S, Zp, items) → Promise<天空图>,  items = [{ k, C }]
 //   ring(cam, items) → Promise<径向剖面>,      items = [{ k, x, y }]
+//   ringPts(cam, items, wide) (可缺) → Promise<[{ k, pts }]>,  items = [{ k, C, S, Zp }]: 每帧自己的 22° 晕内缘点 (anchor.js frameRingPts)
 //   live() → boolean,                    用户取消了没有
 //   viz(事件) (可缺),                     给「分析过程的画面」看的中间结果 (网页里的 scanfx.js); 不影响计算
 // }
@@ -22,7 +25,7 @@ import { NOMINAL, calibPairs, calibrate, rescale } from './calib.js';
 import { fovShortDeg, chainOf, longPairs, assemble, accepted, revisitPairs, sunPairs, loopScale } from './plan.js';
 import { solvePoses, components } from './graph.js';
 import { I3, mul, tr } from './rot.js';
-import { whiteLevel, blobThreshold, brightBlobs, findSun, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE } from './anchor.js';
+import { whiteLevel, blobThreshold, brightBlobs, findSun, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE, rayFn, ringLens, ringUnary } from './anchor.js';
 
 const D2R = Math.PI / 180;
 /** 每个镜头的参考朝向: 朝 +x, 画面上方 = +z */
@@ -41,11 +44,22 @@ export async function registerAll(B, cam, seeds) {
   return { adj, long, fovS, links: A.links, cuts: A.cuts };
 }
 
-/** 每个连通的一段 (镜头) 以它的第一帧为参考, 解出各帧朝向 */
-export function solveShots(n, links) {
+/**
+ * 每个连通的一段 (镜头) 以它的第一帧为参考, 解出各帧朝向.
+ * 带晕的约束重解时 (ring = { unary, C: 上一次的解, suns: Map(镜头 → 太阳方向) }): 每个镜头改为固定「离太阳最远、自己没有内缘点」的那一帧
+ * (保持它上一次的朝向), 这样看得到晕的帧都能动, 去套那个圆.
+ */
+export function solveShots(n, links, ring = null) {
   const comp = components(n, links), anchors = new Map(), seen = new Set();
-  for (let i = 0; i < n; i++) if (!seen.has(comp[i])) { seen.add(comp[i]); anchors.set(i, C0); }
-  return { comp, C: solvePoses(n, links, anchors).C };
+  if (!ring) { for (let i = 0; i < n; i++) if (!seen.has(comp[i])) { seen.add(comp[i]); anchors.set(i, C0); } return { comp, C: solvePoses(n, links, anchors).C }; }
+  const has = new Set(ring.unary.map(u => u.k)), best = new Map();
+  for (let i = 0; i < n; i++) {
+    const C = ring.C[i]; if (!C) continue;
+    const S = ring.suns.get(comp[i]), d = S ? C[6] * S[0] + C[7] * S[1] + C[8] * S[2] : 0, score = (has.has(i) ? 10 : 0) + (S ? d : 0), b = best.get(comp[i]);
+    if (!b || score < b.score - 1e-12) best.set(comp[i], { i, score });
+  }
+  for (const b of best.values()) anchors.set(b.i, ring.C[b.i]);
+  return { comp, C: solvePoses(n, links, anchors, { unary: ring.unary }).C };
 }
 
 /**
@@ -69,17 +83,23 @@ const loopLinks = loops => loops.map(l => ({ a: l.a, b: l.b, R: l.res.R, sigma: 
 
 /**
  * 全自动. given: 用户定好的镜头 { lens, scale } (小图上的) — 有它就不自己定视场; hFixed: 已经定好的太阳高度;
- * locate = false: 只配准, 不找太阳和天顶 (用户亲手对了一帧时).
+ * locate = false: 只配准, 不找太阳和天顶 (用户亲手对了一帧时). ring = false: 不用 22° 晕定镜头、约束朝向 (对照用).
  * 返回 null (取消) 或 {
  *   cam, calib, loops, loopFix: { kappa, before, after } | null, ringFix | null,
+ *   ringSeen: { lens, scale, rms, frames, pts, agree, off } | null (22° 晕这把尺子量到的镜头; agree = 与画面转动定的相差不到 1%, 没有改),
+ *   ringCal: { lens, scale, rms, frames, pts, from } | null (两者差得多, 镜头改由 22° 晕定), ringPose: { frames, pts, radius, moved, movedMax } | null (朝向带了晕的约束),
  *   links, cuts, adj, long, fovS, comp, C (镜头坐标系里的朝向),
  *   shots: [{ comp, frames, sun: { S, frames }, ring, zen: { Z, h, rho, how, conf }, W, cover }]  (找到太阳的镜头),
  *   h (太阳高度; 没有任何镜头找到太阳 = null), conf
  * }
  */
-export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false } = {}) {
+export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false, ring = true } = {}) {
   const n = B.n, w = B.w, h = B.h, viz = e => { if (B.viz) B.viz(e); };
-  let cam, calib = null, seeds = null;
+  // 亮斑 (太阳的候选)
+  const skip = B.skip || null;
+  let white = 0; for (let k = 0; k < n; k++) white = Math.max(white, whiteLevel(B.rgb(k), w, h, skip));
+  const thr = blobThreshold(white), blobs = []; for (let k = 0; k < n; k++) blobs.push(brightBlobs(B.rgb(k), w, h, thr, skip));
+  let cam, calib = null, seeds = null, ringCal = null, ringSeen = null;
   if (given) cam = { lens: given.lens, scale: given.scale };
   else {
     const co = await B.coarse(Array.from({ length: n - 1 }, (_, i) => ({ a: i, b: i + 1 })));
@@ -90,18 +110,38 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
       if (!B.live()) return null;
       cam = { lens: c.lens, scale: c.scale }; calib = { lens: c.lens, scale: c.scale, sharp: c.sharp, pairs: pairs.length };
     } else { cam = { ...NOMINAL }; calib = { lens: cam.lens, scale: cam.scale, sharp: 0, pairs: pairs.length }; }
-    seeds = co.map(r => (r && r.c1 >= 0.5 ? rescale(r.R, NOMINAL.scale, cam.scale) : null));
     viz({ t: 'lens', cam, calib });
+    // 22° 晕当尺子: 有圆亮斑的帧各自量内缘 (以亮斑为心, 不用配准), 所有帧的内缘都得是 21.7° 的圆 → 镜头的尺度.
+    // 两把尺子各有所长: 画面转动定的尺度顺利时很准 (千分之二), 但手持的视频里常常差百分之二三, 偶尔差到百分之八 —
+    // 太阳两侧的晕就叠不上了; 晕这把尺子稳, 但「内缘在 21.7°」本身只准到千分之五上下.
+    // 所以: 两者相差不到 1% 就算互相印证, 仍用转动定的; 差得多就信晕
+    if (ring && locate && B.ringPts) {
+      const cand = [];
+      for (let k = 0; k < n; k++) { const b = (blobs[k] || []).find(x => x.round >= 0.5 && x.aspect >= 0.4 && x.aspect <= 2.5 && x.area >= 40 && !x.edge); if (b) cand.push({ k, x: b.x, y: b.y }); }
+      const step = Math.max(1, Math.ceil(cand.length / 40)), pick = cand.filter((_, i) => i % step === 0), o = [0, 0, 0];
+      for (let pass = 0; pass < 2 && pick.length >= 4; pass++) {
+        const ray = rayFn(cam, w, h), items = [];
+        for (const c of pick) if (ray(c.x, c.y, o)) items.push({ k: c.k, C: I3(), S: o.slice(), Zp: Math.abs(o[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0], x: c.x, y: c.y });
+        const got = await B.ringPts(cam, items, pass === 0);
+        if (!B.live()) return null;
+        const rl = ringLens(items.map((it, i) => ({ k: it.k, cx: it.x, cy: it.y, pts: got[i] ? got[i].pts : [] })), cam, w, h, [cam.lens, ...(lenses || ['linear', 'stereo', 'equidist']).filter(l => l !== cam.lens)]);
+        const ok = !!rl && rl.frames >= 4 && rl.pts >= 48 && rl.rms <= 0.3 && rl.sharp >= 1.8;
+        const change = ok ? Math.abs(Math.log(rl.scale / cam.scale)) : 0, agree = ok && !ringCal && rl.lens === cam.lens && change <= 0.01;
+        viz({ t: 'ringLens', rl, ok, agree, off: ok ? rl.scale / cam.scale - 1 : 0, pass });
+        if (ok && !ringCal) ringSeen = { lens: rl.lens, scale: rl.scale, rms: rl.rms, frames: rl.frames, pts: rl.pts, agree, off: rl.scale / cam.scale - 1 };
+        if (!ok || agree) break;
+        ringCal = { lens: rl.lens, scale: rl.scale, rms: rl.rms, frames: rl.frames, pts: rl.pts, from: ringCal ? ringCal.from : { lens: cam.lens, scale: cam.scale }, byLens: rl.byLens };
+        cam = { lens: rl.lens, scale: rl.scale };
+        viz({ t: 'lens', cam, calib, ring: true });
+        if (change < 0.03) break;                        // 尺度改得多 → 按新的镜头再量一遍 (极坐标的格子才摆得正)
+      }
+    }
+    seeds = co.map(r => (r && r.c1 >= 0.5 ? rescale(r.R, NOMINAL.scale, cam.scale) : null));
   }
   let reg = await registerAll(B, cam, seeds);
   if (!reg) return null;
   let shots = solveShots(n, reg.links);
   viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
-
-  // 亮斑 (太阳的候选)
-  const skip = B.skip || null;
-  let white = 0; for (let k = 0; k < n; k++) white = Math.max(white, whiteLevel(B.rgb(k), w, h, skip));
-  const thr = blobThreshold(white), blobs = []; for (let k = 0; k < n; k++) blobs.push(brightBlobs(B.rgb(k), w, h, thr, skip));
   viz({ t: 'blobs', blobs, thr });
 
   // 闭环, 顺带校视场
@@ -116,20 +156,24 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     loops = await closeLoops(B, cam, shots, reg.fovS, blobs, robustLoops ? null : loops.map(l => ({ a: l.a, b: l.b, R0: rescale(l.res.R, 1, k) })));
     return B.live();
   };
-  if (loops.length && !given) {
-    const ls = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R })));
-    if (ls && ls.before > 0.3 && ls.after < 0.6 * ls.before && Math.abs(ls.kappa - 1) > 0.004) {
-      loopFix = { kappa: ls.kappa, before: ls.before, after: ls.after, n: ls.n };
-      viz({ t: 'loopFix', ...loopFix });
+  // (镜头已经用 22° 晕定过就不再用闭环改尺度: 闭合差里还混着别的 — 人走动的视差、防抖的裁切 — 没有晕准)
+  if (loops.length && !given && !ringCal) {
+    // 重配以后环还说差得明显就再校一轮 (第一轮是从没配准好的状态估的, 常常只校到一半)
+    for (let round = 0; round < 2; round++) {
+      const ls = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R })));
+      if (!(ls && ls.before > 0.3 && ls.after < (round ? 0.8 : 0.6) * ls.before && Math.abs(ls.kappa - 1) > (round ? 0.006 : 0.004))) break;
+      if (!loopFix) loopFix = { kappa: ls.kappa, before: ls.before, after: ls.after, n: ls.n, rounds: 1 };
+      else { loopFix.kappa *= ls.kappa; loopFix.rounds = 2; }
+      viz({ t: 'loopFix', kappa: ls.kappa, before: ls.before, after: ls.after, n: ls.n });
       if (!(await rescaleAll(ls.kappa, false))) return null;
-      const l2 = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R })));
-      if (l2) { loopFix.left = l2.before; loopFix.kappa2 = l2.kappa; }
     }
+    if (loopFix) { const l2 = loopScale(shots.C, shots.comp, loops.map(l => ({ a: l.a, b: l.b, R: l.res.R }))); if (l2) { loopFix.left = l2.before; loopFix.kappa2 = l2.kappa; } }
   }
   let links = reg.links.concat(loopLinks(loops));
   shots = solveShots(n, links);
   viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
-  const base = () => ({ cam, calib, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
+  let ringPose = null;
+  const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
   if (!locate) return { ...base(), shots: [], h: null, conf: 0 };
 
   // 太阳
@@ -141,7 +185,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
   };
   const brightest = () => [...suns.values()].sort((a, b) => b.score - a.score)[0];
   // 没有环可闭时, 22° 晕的大小明显不对 → 用它校视场 (只当镜头自己定的不准时的补救: 晕的内缘本身有 ±0.25° 的出入)
-  if (!given && !loops.length && brightest()) {
+  if (!given && !ringCal && !loops.length && brightest()) {
     const re = await ringOf(brightest());
     if (!B.live()) return null;
     if (re && re.n >= 8 && re.spread <= 0.25) {
@@ -158,27 +202,58 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     }
   }
 
-  // 天顶
-  const out = [];
+  // 天顶. 先把各帧叠成以太阳为中心的天空图
+  const pre = [];
   for (const [c, sun] of suns) {
     const idx = []; for (let k = 0; k < n; k++) if (shots.C[k] && shots.comp[k] === c) idx.push(k);
     if (idx.length < 4 || sun.frames < 2) continue;
     const prior = zenithPrior(idx.map(k => shots.C[k]));
-    const items = idx.map(k => ({ k, C: shots.C[k] }));
-    let M = finishSky(await B.sky(cam, sun.S, prior.Z, items));
+    const M = finishSky(await B.sky(cam, sun.S, prior.Z, idx.map(k => ({ k, C: shots.C[k] }))));
     if (!B.live()) return null;
     viz({ t: 'skyMap', comp: c, M, S: sun.S });
-    // 太阳的位置用 22° 晕的圆心校一下 (亮斑的重心会被薄云带偏); 挪动明显就以新位置重做天空图
+    // 太阳的位置用 22° 晕的圆心校一下 (亮斑的重心会被薄云带偏)
     const rc = ringCentre(M);
     viz({ t: 'ringCentre', comp: c, rc });
-    if (rc && rc.shift > 0.08) {
-      sun.S = rc.S; M = finishSky(await B.sky(cam, sun.S, prior.Z, items)); if (!B.live()) return null;
-      if (B.viz) { viz({ t: 'skyMap', comp: c, M, S: sun.S, moved: rc.shift }); viz({ t: 'ringCentre', comp: c, rc: ringCentre(M), again: true }); }
-    }
-    const ring = await ringOf(sun);
+    const moved = !!rc && rc.shift > 0.08;
+    if (moved) sun.S = rc.S;
+    pre.push({ c, sun, idx, prior, M, rc, redo: moved });
+  }
+  // 每帧自己的 22° 晕内缘点都得落在离太阳那么远的圆上 → 带着这条约束重解朝向 (绕太阳转多少仍由配准定)
+  if (ring && B.ringPts && pre.length) {
+    const o = [0, 0, 0]; rayFn(cam, w, h)(0.5, 0.5, o);
+    const reach = Math.cos(Math.min(Math.PI, (RING_EDGE + 2) * D2R + Math.acos(Math.max(-1, Math.min(1, o[2]))))), items = [];
+    for (const s of pre) for (const k of s.idx) { const C = shots.C[k], S = s.sun.S; if (C[6] * S[0] + C[7] * S[1] + C[8] * S[2] >= reach) items.push({ k, C, S, Zp: s.prior.Z, comp: s.c }); }
+    const got = items.length ? await B.ringPts(cam, items, false) : [];
     if (!B.live()) return null;
-    viz({ t: 'ring', comp: c, ring });
-    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null }, ring, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
+    const unary = [], stat = { frames: 0, pts: 0, rad: null };
+    for (const s of pre) {
+      const fr = []; items.forEach((it, i) => { if (it.comp === s.c && got[i]) fr.push({ k: it.k, pts: got[i].pts }); });
+      const u = ringUnary(fr, shots.C, cam, w, h, s.sun.S, ringCal ? RING_EDGE : null);
+      if (u.frames >= 3 && u.pts >= 24) { for (const x of u.unary) unary.push(x); stat.frames += u.frames; stat.pts += u.pts; stat.rad = u.rad; s.redo = true; }
+    }
+    if (unary.length) {
+      const old = shots.C, sunOf = new Map(pre.map(s => [s.c, s.sun.S]));
+      shots = solveShots(n, links, { unary, C: old, suns: sunOf });
+      // 挪了多少 (看得到晕的帧, 朝向变化的角度)
+      const ks = [...new Set(unary.map(u => u.k))], mv = ks.map(k => { const R = mul(shots.C[k], tr(old[k])); return Math.atan2(Math.hypot(R[7] - R[5], R[2] - R[6], R[3] - R[1]) / 2, (R[0] + R[4] + R[8] - 1) / 2) / D2R; }).sort((a, b) => a - b);
+      ringPose = { frames: stat.frames, pts: stat.pts, radius: stat.rad, moved: mv[mv.length >> 1], movedMax: mv[mv.length - 1] };
+      viz({ t: 'ringPose', ...ringPose, unary, cam });
+      viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
+    }
+  }
+  const out = [];
+  for (const s of pre) {
+    const { c, sun, idx, prior, rc } = s;
+    let M = s.M;
+    if (s.redo) {
+      // 太阳挪了, 或各帧按晕重新摆过 → 天空图重做
+      M = finishSky(await B.sky(cam, sun.S, prior.Z, idx.map(k => ({ k, C: shots.C[k] })))); if (!B.live()) return null;
+      if (B.viz) { viz({ t: 'skyMap', comp: c, M, S: sun.S, moved: rc ? rc.shift : 0 }); viz({ t: 'ringCentre', comp: c, rc: ringCentre(M), again: true }); }
+    }
+    const ring2 = await ringOf(sun);
+    if (!B.live()) return null;
+    viz({ t: 'ring', comp: c, ring: ring2 });
+    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null }, ring: ring2, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
     viz({ t: 'zenith', comp: c, zen: out[out.length - 1].zen });
   }
   // 多个镜头: 太阳高度以最有把握的那个为准, 其余的只定朝向

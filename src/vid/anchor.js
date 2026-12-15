@@ -30,6 +30,17 @@ export function rayFn(cam, w, h) {
     o[0] = X * s; o[1] = Y * s; o[2] = Math.cos(t); return true;
   };
 }
+/** 相机坐标里的方向 (右, 上, 前) → 像素中心坐标, 写进 o[0], o[1]. 落不到画面这一侧 (线性镜头的背面等) 返回 false */
+export function pixFn(cam, w, h) {
+  const K = (Math.max(w, h) / 2) / cam.scale, L = LENS[cam.lens], g = L.g, max = L.max, cx = w / 2, cy = h / 2;
+  return (d, o) => {
+    const t = Math.acos(d[2] > 1 ? 1 : d[2] < -1 ? -1 : d[2]);
+    if (t >= max) return false;
+    const sn = Math.hypot(d[0], d[1]), r = K * g(t);
+    if (sn < 1e-12) { o[0] = cx; o[1] = cy; return true; }
+    o[0] = cx + r * d[0] / sn; o[1] = cy - r * d[1] / sn; return true;
+  };
+}
 /** 相机坐标 → 镜头坐标系 (C 的行 = 右 / 上 / 前) */
 const toShot = (C, o) => [C[0] * o[0] + C[3] * o[1] + C[6] * o[2], C[1] * o[0] + C[4] * o[1] + C[7] * o[2], C[2] * o[0] + C[5] * o[1] + C[8] * o[2]];
 
@@ -270,23 +281,32 @@ export function ringEdge(acc) {
 }
 
 /**
- * 用 22° 晕的圆心校正太阳的位置. 过曝亮斑的重心会被旁边的薄云、镜头眩光带偏零点几度, 晕的内缘是个几何上的圆, 更可靠.
- * 在天空图上每 15° 一个方向量内缘到 (现在认为的) 太阳的距离 θ(φ) ≈ θ0 + a·cos φ + b·sin φ → 真正的圆心在 (a, b) 处.
- * 返回 { S (校正后的太阳方向), shift (度), radius (θ0), n (用上的方向数), rms, pts (用上的内缘点 [{ phi 弧度, th 度 }]), c (拟合的三个系数) } 或 null (没有清楚的 22° 晕).
+ * 天空图上每 15° 一个方向找 22° 晕的内缘: 这个方向上亮度随 θ 升得最陡的位置 (在 lo + 2° … hi − 2° 里找).
+ * 返回 [{ phi (弧度), th (度), slope }], 只含量到的方向.
  */
-export function ringCentre(M) {
-  const { nP, dT, dP } = SKY, nSec = 24, per = Math.round(360 / nSec / dP), t0 = Math.round(17 / dT), t1 = Math.round(27 / dT), pts = [];
+export function sectorEdges(M, minSlope = 0.5, lo = 17, hi = 27) {
+  const { nP, dT, dP } = SKY, nSec = 24, per = Math.round(360 / nSec / dP), t0 = Math.round(lo / dT), t1 = Math.round(hi / dT), pts = [];
   for (let sct = 0; sct < nSec; sct++) {
     const p = new Float64Array(t1 - t0 + 1).fill(NaN);
     for (let t = t0; t <= t1; t++) { let a = 0, n = 0; for (let k = 0; k < per; k++) { const q = t * nP + (sct * per + k) % nP; if (M.ok[q]) { a += M.v[q]; n++; } } if (n >= per / 2) p[t - t0] = a / n; }
     const g = i => p[i + 1] - p[i - 1];
     let best = -1, slope = 0;
     for (let i = Math.round(2 / dT); i <= p.length - 1 - Math.round(2 / dT); i++) { const v = g(i); if (v === v && v > slope) { slope = v; best = i; } }
-    if (best < 0 || slope < 0.5) continue;
+    if (best < 0 || slope < minSlope) continue;
     const a = g(best - 1), b = slope, c = g(best + 1), den = a - 2 * b + c;
     const off = a === a && c === c && Math.abs(den) > 1e-12 ? Math.max(-1, Math.min(1, 0.5 * (a - c) / den)) : 0;
-    pts.push({ phi: (sct + 0.5) * per * dP * D2R - 0.5 * dP * D2R, th: (t0 + best + 0.5 + off) * dT });
+    pts.push({ phi: (sct + 0.5) * per * dP * D2R - 0.5 * dP * D2R, th: (t0 + best + 0.5 + off) * dT, slope });
   }
+  return pts;
+}
+
+/**
+ * 用 22° 晕的圆心校正太阳的位置. 过曝亮斑的重心会被旁边的薄云、镜头眩光带偏零点几度, 晕的内缘是个几何上的圆, 更可靠.
+ * 在天空图上每 15° 一个方向量内缘到 (现在认为的) 太阳的距离 θ(φ) ≈ θ0 + a·cos φ + b·sin φ → 真正的圆心在 (a, b) 处.
+ * 返回 { S (校正后的太阳方向), shift (度), radius (θ0), n (用上的方向数), rms, pts (用上的内缘点 [{ phi 弧度, th 度 }]), c (拟合的三个系数) } 或 null (没有清楚的 22° 晕).
+ */
+export function ringCentre(M) {
+  const pts = sectorEdges(M);
   if (pts.length < 12) return null;
   const med = median(pts.map(q => q.th));
   let use = pts.filter(q => Math.abs(q.th - med) <= 1), fit = null;
@@ -308,6 +328,147 @@ export function ringCentre(M) {
   if (shift > 1.5) return null;
   const { S, e1, e2 } = M;
   return { S: unit([S[0] + D2R * (a * e1[0] + b * e2[0]), S[1] + D2R * (a * e1[1] + b * e2[1]), S[2] + D2R * (a * e1[2] + b * e2[2])]), shift, radius: fit.c[0], n: fit.n, rms: fit.rms, pts: use, c: fit.c };
+}
+
+// ── 22° 晕当尺子: 每一帧自己量内缘 ─────────────────────────────────────────
+//   晕是天上一个固定的圆 (内缘离太阳 RING_EDGE), 比帧间配准可靠: 配准只知道两帧「相对」怎么转, 一路接过去会攒下误差,
+//   镜头尺度差 1% 太阳两侧就各错开零点几度 — 叠出来的晕成了双影. 这里每帧单独把内缘量出来 (像素位置), 用来
+//     ① 定镜头的尺度 (圆心每帧自己定, 不靠亮斑的重心, 也不靠配准);  ② 给每帧的朝向加约束: 这些点必须落在离太阳那么远的圆上.
+
+/**
+ * 一帧自己的 22° 晕内缘点. 以 (现在认为的) 太阳方向 S 为心把这一帧单独摊成极坐标图, 每 15° 一个方向找内缘, 再换回这一帧的像素.
+ * F: 特征; C: 这一帧的朝向 (还没有配准时给单位阵, S 就是相机坐标里的方向); Zp: 定方位角零点用, 随便一个不与 S 平行的方向.
+ * wide: 镜头的尺度还没准 (可能差一成) 时把搜索范围放宽. 返回 [{ x, y (像素中心坐标), slope }]
+ */
+export function frameRingPts(F, C, cam, S, Zp, wide = false) {
+  const L = F.L[0], sky = newSky(S, Zp);
+  splatSky(sky, F, C, cam, 0);
+  const M = finishSky(sky), E = wide ? sectorEdges(M, 0.6, 15, 29) : sectorEdges(M, 0.6), pix = pixFn(cam, L.w, L.h), o = [0, 0], out = [];
+  for (const q of E) {
+    const st = Math.sin(q.th * D2R), ct = Math.cos(q.th * D2R), cp = Math.cos(q.phi), sp = Math.sin(q.phi);
+    const d = [ct * S[0] + st * (cp * sky.e1[0] + sp * sky.e2[0]), ct * S[1] + st * (cp * sky.e1[1] + sp * sky.e2[1]), ct * S[2] + st * (cp * sky.e1[2] + sp * sky.e2[2])];
+    if (pix([C[0] * d[0] + C[1] * d[1] + C[2] * d[2], C[3] * d[0] + C[4] * d[1] + C[5] * d[2], C[6] * d[0] + C[7] * d[1] + C[8] * d[2]], o)) out.push({ x: o[0], y: o[1], slope: q.slope });
+  }
+  return out;
+}
+
+/** 球面上给一组方向配一个小圆. c0: 圆心初值; rad: 半径 (度), fixed = false 时半径也放开. 返回 { c, rad, res: 每点的残差 (度), rms } */
+function fitCircle(dirs, c0, rad, fixed) {
+  let c = c0.slice(), res = null;
+  for (let it = 0; it < 8; it++) {
+    const a = Math.abs(c[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0], t1 = unit(cross(a, c)), t2 = cross(c, t1);
+    // 残差 r = ∠(c, d) − rad;  圆心沿切向挪 (u, v) 时 ∠ 减少 d 在切平面上的单位投影 · (u, v)
+    let a11 = 0, a12 = 0, a13 = 0, a22 = 0, a23 = 0, a33 = 0, b1 = 0, b2 = 0, b3 = 0;
+    for (const q of dirs) {
+      const ang = Math.acos(Math.max(-1, Math.min(1, dot(c, q)))) / D2R, u = dot(q, t1), v = dot(q, t2), l = Math.hypot(u, v) || 1, j1 = -u / l, j2 = -v / l, j3 = fixed ? 0 : -1, r = ang - rad;
+      a11 += j1 * j1; a12 += j1 * j2; a13 += j1 * j3; a22 += j2 * j2; a23 += j2 * j3; a33 += j3 * j3; b1 -= j1 * r; b2 -= j2 * r; b3 -= j3 * r;
+    }
+    let dx, dy, dr = 0;
+    if (fixed) { const det = a11 * a22 - a12 * a12; if (Math.abs(det) < 1e-12) break; dx = (b1 * a22 - b2 * a12) / det; dy = (a11 * b2 - a12 * b1) / det; }
+    else {
+      const det = a11 * (a22 * a33 - a23 * a23) - a12 * (a12 * a33 - a23 * a13) + a13 * (a12 * a23 - a22 * a13); if (Math.abs(det) < 1e-12) break;
+      dx = (b1 * (a22 * a33 - a23 * a23) - a12 * (b2 * a33 - a23 * b3) + a13 * (b2 * a23 - a22 * b3)) / det;
+      dy = (a11 * (b2 * a33 - a23 * b3) - b1 * (a12 * a33 - a23 * a13) + a13 * (a12 * b3 - b2 * a13)) / det;
+      dr = (a11 * (a22 * b3 - b2 * a23) - a12 * (a12 * b3 - b2 * a13) + b1 * (a12 * a23 - a22 * a13)) / det;
+    }
+    const lim = 3, sc = Math.max(1, Math.hypot(dx, dy) / lim);
+    c = unit([c[0] + D2R * (dx * t1[0] + dy * t2[0]) / sc, c[1] + D2R * (dx * t1[1] + dy * t2[1]) / sc, c[2] + D2R * (dx * t1[2] + dy * t2[2]) / sc]); rad += dr / sc;
+    if (Math.hypot(dx, dy, dr) < 1e-5) break;
+  }
+  res = dirs.map(q => Math.acos(Math.max(-1, Math.min(1, dot(c, q)))) / D2R - rad);
+  return { c, rad, res, rms: Math.sqrt(res.reduce((x, y) => x + y * y, 0) / Math.max(1, res.length)) };
+}
+/** 一组点绕圆心铺开了多大的角 (度): 360 − 最大的空档. pts: 像素点; (cx, cy): 圆心的像素 */
+function spanAround(pts, cx, cy) {
+  const al = pts.map(q => Math.atan2(q.x - cx, cy - q.y)).sort((a, b) => a - b);
+  let gap = 2 * Math.PI - (al[al.length - 1] - al[0]);
+  for (let i = 1; i < al.length; i++) gap = Math.max(gap, al[i] - al[i - 1]);
+  return 360 - gap / D2R;
+}
+
+/**
+ * 用 22° 晕定镜头的尺度. frames: [{ k, cx, cy (圆心初值的像素: 太阳亮斑), pts: frameRingPts 的结果 }].
+ *   正确的镜头下, 每帧的内缘点都在一个半径 RING_EDGE 的圆上 (圆心每帧自己配). 尺度不对 → 圆的大小不对;
+ *   镜头公式不对 → 太阳偏在画面一侧的帧里圆不圆. lenses: 一并比较的镜头公式 (第一个 = 现在的).
+ * 返回 null (没有清楚的晕) 或 { lens, scale, rms (度), frames, pts, before (现在的镜头下的 rms), radius (现在的镜头下量到的半径中位数),
+ *   sharp (尺度差 ±3% 时 rms 是最低处的几倍), byLens: { 镜头: { scale, rms } }, used: [{ k, c (相机坐标里的圆心), n }] }
+ */
+export function ringLens(frames, cam, w, h, lenses = [cam.lens], dbg = null) {
+  const o = [0, 0, 0], raysOf = (c, f) => { const ray = rayFn(c, w, h), out = []; for (const q of f.pts) if (ray(q.x, q.y, o)) out.push(o.slice()); return out; };
+  const centre = (c, f) => { const ray = rayFn(c, w, h); return ray(f.cx, f.cy, o) ? o.slice() : [0, 0, 1]; };
+  // 现在的镜头下先放开半径配圆, 剔掉不在圆上的点 (云边、别的弧、幻日的内缘)
+  const good = [], radii = [];
+  for (const f of frames) {
+    if (!f.pts || f.pts.length < 8) continue;
+    let pts = f.pts, fit = null;
+    {
+      // 淡的晕: 有些方向量到的不是晕 (云边、切弧、屋顶), 偏出好几度 — 先取「离亮斑差不多一样远」的那一多半 (±0.8°), 再配圆
+      const g = { cx: f.cx, cy: f.cy, pts }, d = raysOf(cam, g), c0 = centre(cam, g);
+      if (d.length !== pts.length) continue;
+      const ang = d.map(q => Math.acos(Math.max(-1, Math.min(1, dot(c0, q)))) / D2R), srt = ang.slice().sort((a, b) => a - b);
+      let bn = 0, bc = 0;
+      for (let i = 0, j = 0; i < srt.length; i++) { while (j < srt.length && srt[j] - srt[i] <= 1.6) j++; if (j - i > bn) { bn = j - i; bc = 0.5 * (srt[i] + srt[j - 1]); } }
+      if (bn < 8 || bn < 0.5 * pts.length) { if (dbg) dbg.push({ k: f.k, n0: pts.length, n: bn, rad: bc, rms: NaN, span: 0 }); continue; }
+      pts = pts.filter((_, i) => Math.abs(ang[i] - bc) <= 0.8 + 1e-9);
+    }
+    for (let it = 0; it < 3 && pts.length >= 8; it++) {
+      const g = { cx: f.cx, cy: f.cy, pts }, d = raysOf(cam, g);
+      if (d.length !== pts.length) { pts = []; break; }
+      fit = fitCircle(d, centre(cam, g), RING_EDGE, false);
+      const lim = Math.max(0.3, 2.5 * 1.4826 * median(fit.res.map(Math.abs))), keep = pts.filter((_, i) => Math.abs(fit.res[i]) <= lim);
+      if (keep.length === pts.length) break;
+      pts = keep; fit = null;
+    }
+    if (dbg) dbg.push({ k: f.k, n0: f.pts.length, n: pts.length, rad: fit ? fit.rad : NaN, rms: fit ? fit.rms : NaN, span: pts.length ? spanAround(pts, f.cx, f.cy) : 0 });
+    if (!fit || pts.length < 8 || fit.rms > 0.35 || fit.rad < 17 || fit.rad > 27 || spanAround(pts, f.cx, f.cy) < 150) continue;
+    good.push({ k: f.k, cx: f.cx, cy: f.cy, pts }); radii.push(fit.rad);
+  }
+  const nPts = good.reduce((a, f) => a + f.pts.length, 0);
+  if (good.length < 3 || nPts < 36) return null;
+  const cost = c => { let s = 0; for (const f of good) { const r = fitCircle(raysOf(c, f), centre(c, f), RING_EDGE, true); s += r.rms * r.rms * f.pts.length; } return Math.sqrt(s / nPts); };
+  const best = lens => {
+    let lo = Math.log(cam.scale / 1.3), hi = Math.log(cam.scale * 1.3); const g = 0.381966, f = x => cost({ lens, scale: Math.exp(x) });
+    let x1 = lo + g * (hi - lo), x2 = hi - g * (hi - lo), f1 = f(x1), f2 = f(x2);
+    for (let it = 0; it < 22; it++) { if (f1 < f2) { hi = x2; x2 = x1; f2 = f1; x1 = lo + g * (hi - lo); f1 = f(x1); } else { lo = x1; x1 = x2; f1 = f2; x2 = hi - g * (hi - lo); f2 = f(x2); } }
+    return f1 < f2 ? { scale: Math.exp(x1), rms: f1 } : { scale: Math.exp(x2), rms: f2 };
+  };
+  const byLens = {}; let pick = null;
+  for (const lens of lenses) { if (!LENS[lens] || !LENS[lens].g) continue; const b = best(lens); byLens[lens] = b; if (!pick) pick = { lens, ...b }; else if (b.rms < 0.6 * pick.rms) pick = { lens, ...b }; }
+  const c1 = { lens: pick.lens, scale: pick.scale };
+  const used = good.map(f => ({ k: f.k, n: f.pts.length, c: fitCircle(raysOf(c1, f), centre(c1, f), RING_EDGE, true).c }));
+  return { lens: pick.lens, scale: pick.scale, rms: pick.rms, frames: good.length, pts: nPts, before: cost(cam), radius: median(radii),
+    sharp: 0.5 * (cost({ lens: pick.lens, scale: pick.scale * 1.03 }) + cost({ lens: pick.lens, scale: pick.scale / 1.03 })) / Math.max(1e-6, pick.rms), byLens, used };
+}
+
+/**
+ * 内缘点 → 朝向的约束: 第 k 帧里的像素点, 换成相机坐标里的方向 v; 解朝向时要求 ∠(Cᵀ·v, S) = rad.
+ * frames: [{ k, pts }]; C[k]: 现在的朝向; S: 太阳 (镜头坐标系). rad 不给 = 各点现在量到的角距的中位数 (镜头尺度没用晕校过时不硬套 21.7°).
+ * 明显不在圆上的点 (离 rad 超过 1.2°, 或这一帧自己配圆后的离群点) 不用. 返回 { unary: [{ k, v, S, ang (弧度), sigma (弧度) }], rad, frames, pts }
+ */
+export function ringUnary(frames, C, cam, w, h, S, rad = null, sigmaDeg = 0.12) {
+  const ray = rayFn(cam, w, h), o = [0, 0, 0], all = [];
+  for (const f of frames) {
+    if (!C[f.k] || !f.pts || f.pts.length < 4) continue;
+    const vs = []; for (const q of f.pts) if (ray(q.x, q.y, o)) vs.push(o.slice());
+    const Ck = C[f.k], sc = [Ck[0] * S[0] + Ck[1] * S[1] + Ck[2] * S[2], Ck[3] * S[0] + Ck[4] * S[1] + Ck[5] * S[2], Ck[6] * S[0] + Ck[7] * S[1] + Ck[8] * S[2]];
+    all.push({ k: f.k, vs, ang: vs.map(v => Math.acos(Math.max(-1, Math.min(1, dot(v, sc)))) / D2R), sc });
+  }
+  if (rad == null) { const a = []; for (const f of all) for (const x of f.ang) if (Math.abs(x - RING_EDGE) <= 2) a.push(x); if (a.length < 12) return { unary: [], rad: RING_EDGE, frames: 0, pts: 0 }; rad = median(a); }
+  const unary = []; let nf = 0;
+  for (const f of all) {
+    // 这一帧自己配圆 (半径固定, 圆心从太阳出发): 离群点不要; 剩下的点离现在的太阳太远 (整帧错开 2.5° 以上) 的也不要 — 多半认错了弧
+    let idx = f.vs.map((_, i) => i).filter(i => Math.abs(f.ang[i] - rad) <= 2.5);
+    for (let it = 0; it < 2 && idx.length >= 4; it++) {
+      const fit = fitCircle(idx.map(i => f.vs[i]), f.sc, rad, true), lim = Math.max(0.3, 2.5 * 1.4826 * median(fit.res.map(Math.abs)));
+      const keep = idx.filter((_, j) => Math.abs(fit.res[j]) <= lim);
+      if (keep.length === idx.length) break;
+      idx = keep;
+    }
+    if (idx.length < 4) continue;
+    nf++;
+    for (const i of idx) unary.push({ k: f.k, v: f.vs[i], S, ang: rad * D2R, sigma: sigmaDeg * D2R });
+  }
+  return { unary, rad, frames: nf, pts: unary.length };
 }
 
 // ── 天顶: 左右对称轴 + 幻日环 ─────────────────────────────────────────────

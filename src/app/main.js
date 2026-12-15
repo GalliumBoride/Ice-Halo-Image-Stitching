@@ -1118,7 +1118,7 @@ function syncUI() {
     hid($('autoFx'), !fx || run.stage === 'show');
     if (fx) txt($('autoFx'), t(fx.on ? 'auto.fxHide' : 'auto.fxShow'));
   }
-  if (run) { txt($('autoText'), t(run.stage === 'show' ? 'auto.stShow' : run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'sky' || run.stage === 'ring' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
+  if (run) { txt($('autoText'), t(run.stage === 'show' ? 'auto.stShow' : run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'ringpts' ? 'auto.stHalo' : run.stage === 'sky' || run.stage === 'ring' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !nPlaced);
   // ① 辅助线

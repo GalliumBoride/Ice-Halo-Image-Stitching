@@ -58,6 +58,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       latest: [], follow: 0, shown: null, shownAt: 0, seq: 0,
       log: [], cost: null, blobs: null, suns: null, C: null, comp: null,
       view: 'frame', sun: null, live: null, disc: null, shots: new Map(), cur: -1, final: null,
+      halo: null, byRing: false,
     };
     frameKey = -1; skipCv = null;
     if (st.skip) { let m = 0; for (let i = 0; i < st.skip.length; i++) m += st.skip[i]; if (m) say('mask', t('fx.lgMask', { p: (100 * m / st.skip.length).toFixed(1) })); }
@@ -92,6 +93,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         if (e.name === 'adj') { st.adj.fill(NaN); st.arcs = []; st.loops = []; st.cursors = []; }
         if (e.name === 'loop') st.loops = [];
         if (e.name === 'coarse' || e.name === 'cost' || e.name === 'adj' || e.name === 'long' || e.name === 'loop') st.view = 'frame';
+        if (e.name === 'ringpts') { st.halo = { queue: [], shown: null, at: 0, early: !st.C, n: 0, pts: 0 }; st.view = 'halo'; }
         break;
       case 'pair': {
         const r = e.res, ok = !!r && r.c1 >= 0.7 && r.ov >= 0.2;
@@ -114,9 +116,13 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         break;
       }
       case 'lens':
-        st.lens = e.cam; st.cam = e.cam;
-        say('lens', `${e.cam.lens}  f ${f35(e.cam).toFixed(1)} mm  ${fovLong(e.cam).toFixed(1)}°${e.refit ? '  ↻' : ''}`);
+        st.lens = e.cam; st.cam = e.cam; if (e.ring) st.byRing = true;
+        say('lens', `${e.cam.lens}  f ${f35(e.cam).toFixed(1)} mm  ${fovLong(e.cam).toFixed(1)}°${e.refit ? '  ↻' : ''}${e.ring ? '  ◎' : ''}`);
         break;
+      // 每帧自己的 22° 晕内缘点: 排着队一帧帧给人看
+      case 'ringPts': { const H = st.halo; if (!H) break; for (const it of e.items) { H.queue.push({ ...it, cam: e.cam }); H.n++; H.pts += it.pts.length; } if (H.queue.length > 24) H.queue.splice(0, H.queue.length - 24); break; }
+      case 'ringLens': say('ring', e.ok ? `◎ ${e.rl.frames} ${t('fx.frames')}  ±${e.rl.rms.toFixed(2)}°  f ${f35({ lens: e.rl.lens, scale: e.rl.scale }).toFixed(1)} mm${e.agree ? '  ✓' : ''}` : t('fx.lgNoRing'), !e.ok); break;
+      case 'ringPose': say('ring', `${e.frames} ${t('fx.frames')}  ${e.pts} ${t('fx.pts')}  ↔ ${e.moved.toFixed(2)}°`); break;
       case 'shots':
         st.C = e.C; st.comp = e.comp; st.cuts = e.cuts || []; st.cam = e.cam;
         break;
@@ -308,6 +314,24 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     g2.restore();
   }
 
+  /** 量晕: 这一帧里 22° 晕的内缘点 (每 15° 一个方向), 太阳的位置, 和现在的镜头下 21.7° 该在的那个圆 */
+  function drawHalo(g2, R, now) {
+    const H = st.halo;
+    if (H.queue.length && (!H.shown || now - H.at >= 110)) { H.shown = H.queue.shift(); H.at = now; }
+    const e = H.shown, T = drawFrame(g2, R, e ? e.k : 0);
+    if (!e) return;
+    const proj = projector(e.cam, G.w, G.h), X = px => T.x0 + px * T.s, Y = py => T.y0 + py * T.s;
+    sunMark(g2, T, e.C, proj, e.S, true);
+    g2.save(); g2.beginPath(); g2.rect(T.x0, T.y0, T.fw, T.fh); g2.clip();
+    const q = [0, 0], has = framePt(T, e.C, proj, e.S, q);
+    g2.strokeStyle = col(CY, 0.35); g2.lineWidth = 1; g2.beginPath();
+    if (has) for (const p of e.pts) { const dx = X(p.x) - q[0], dy = Y(p.y) - q[1], l = Math.hypot(dx, dy) || 1; g2.moveTo(X(p.x) - 9 * dx / l, Y(p.y) - 9 * dy / l); g2.lineTo(X(p.x) + 9 * dx / l, Y(p.y) + 9 * dy / l); }
+    g2.stroke();
+    g2.fillStyle = col(CY, 1); for (const p of e.pts) g2.fillRect(X(p.x) - 2, Y(p.y) - 2, 4, 4);
+    g2.restore();
+    caption(g2, T, [`${t('fx.frame')} ${pad(e.k)}`, t('fx.edgeIn', { n: e.pts.length })]);
+  }
+
   /** 找太阳: 这一帧的过曝亮斑 */
   function drawSun(g2, R, now) {
     const s = st.sun, i = Math.floor((now - s.since) / 170) % s.frames.length, k = s.frames[i], T = drawFrame(g2, R, k), m = s.members.get(k);
@@ -480,7 +504,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     // (最低点附近再用细一级的画面加密找: 那一级的数值与这里的曲线不是同一把尺, 不画在一起, 只标出最后定下的位置)
     if (st.lens) {
       const X = px(Math.log(f35(st.lens))); g2.strokeStyle = col(INK, 0.8); g2.setLineDash([3, 3]); g2.beginPath(); g2.moveTo(X, y + 40); g2.lineTo(X, y + h - 21); g2.stroke(); g2.setLineDash([]);
-      const left = X > x + w - 80; label(g2, `${f35(st.lens).toFixed(1)} mm`, X + (left ? -5 : 5), y + 47, INK, 0.95, left ? 'right' : 'left');
+      const left = X > x + w - (st.byRing ? 150 : 80); label(g2, `${f35(st.lens).toFixed(1)} mm${st.byRing ? ' · ' + t('fx.byRing') : ''}`, X + (left ? -5 : 5), y + 47, INK, 0.95, left ? 'right' : 'left');
     }
   }
 
@@ -533,10 +557,11 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       return ['5/5', txt];
     }
     if (st.view === 'sun') return ['4/5', t('fx.hSun')];
-    if (st.view === 'sky') return ['4/5', t('fx.hSky')];
     const s = st.stage;
+    if (st.view === 'sky' && s !== 'ringpts') return ['4/5', t('fx.hSky')];
     if (s === 'coarse') return ['1/5', t('fx.hCoarse')];
     if (s === 'cost') return ['1/5', t('fx.hCost')];
+    if (s === 'ringpts') return st.halo && st.halo.early ? ['1/5', t('fx.hRingLens')] : ['4/5', t('fx.hRingPose')];
     if (s === 'long') return [full ? '2/5' : '1/2', t('fx.hLong')];
     if (s === 'loop') return [full ? '3/5' : '2/2', t('fx.hLoop')];
     if (s === 'sky' || s === 'ring') return ['4/5', t('fx.hSky')];
@@ -558,7 +583,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     if (R.w < 40 || R.h < 40) return;
     // 该看哪个画面
     if (st.view === 'sun' && st.live && now - st.sun.since >= 800) st.view = 'sky';
-    if (st.view === 'frame' && (st.stage === 'sky' || st.stage === 'ring') && st.live && !st.sun) st.view = 'sky';
+    if ((st.view === 'frame' || st.view === 'halo') && (st.stage === 'sky' || st.stage === 'ring') && st.live) st.view = 'sky';
     if (st.view === 'sky' && st.live && st.live.dirty && (!st.disc || now - (st.disc.at || 0) > 140)) { st.disc = { M: finishSky(st.live.sky), dirty: true, thMax: st.disc ? st.disc.thMax : 0, at: now }; st.live.dirty = false; }
     if (st.final && st.final.done && now - st.final.t0 >= st.final.total) skip();
     // 标题
@@ -569,6 +594,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     const F = st.final, inFrames = st.view === 'final' && F && now - F.t0 >= F.steps[3][2];
     if (inFrames) drawFinalFrame(g2, R, now);
     else if ((st.view === 'sky' || st.view === 'final') && st.disc) drawDisc(g2, R, now);
+    else if (st.view === 'halo' && st.halo) drawHalo(g2, R, now);
     else if (st.view === 'sun' && st.sun) drawSun(g2, R, now);
     else {
       // 跟着一个 Worker 看 (它手里是连续的一段, 看起来就是视频在往前走); 它没新结果了再换一个
