@@ -105,6 +105,7 @@
               <select id="cMode"></select>
               <button class="btn small" id="cAdd" data-i18n="s1.add">Add</button>
             </div>
+            <label class="switch" id="rowComplete" hidden><input type="checkbox" id="cComplete" checked><span class="sw"></span><span data-i18n="s1.complete">Complete the subanthelic arc (3145 + 3157)</span></label>
             <p class="note" data-i18n="s1.arcsNote">Computed exactly for the current sun elevation by the light-point engine.</p>
             <div class="field">
               <label for="lineW" data-i18n="s1.width">Line width</label>
@@ -256,6 +257,9 @@
         <span class="step-num">5</span><h2 data-i18n="s5.title">Export</h2><span class="step-sum" id="sum5"></span><i class="chev"></i>
       </button>
       <div class="step-body">
+        <button class="btn big" id="btnExportOriginal" data-i18n="s5.original">Export photo with guides</button>
+        <p class="note" id="originalNote"></p>
+        <div class="pano-export" id="panoExport">
         <div class="field">
           <label data-i18n="s5.blend">Blending</label>
           <div class="seg mini" id="blendSeg"><button data-v="feather" data-i18n="b.feather">Feather</button><button data-v="over" data-i18n="b.over">Overwrite</button></div>
@@ -278,8 +282,10 @@
           <span class="numbox" id="rowQuality" hidden data-i18n-title="s5.quality"><input type="number" id="quality" min="50" max="100" step="1" value="95"><i>%</i></span>
         </div>
         <button class="btn primary big" id="btnExport" data-i18n="s5.go">Export panorama</button>
+        <button class="btn big" id="btnExportColor" hidden data-i18n="s5.color">Export in color without B−R</button>
         <p class="note" id="exportNote" data-i18n="s5.note">The dashed frame on the picture is what gets exported.</p>
         <p class="note" id="exportProc" hidden></p>
+        </div>
       </div>
     </section>
 
@@ -378,7 +384,7 @@
       </div>
       <div class="exp-right">
         <div class="exp-head"><h4 data-i18n="exp.textTitle">What the lens parameters mean</h4><span class="grow"></span><button class="btn small" id="btnCopyTxt" data-i18n="exp.copy">Copy</button><button class="btn small" id="btnSaveTxt" data-i18n="exp.saveTxt">Save description</button></div>
-        <p class="note" data-i18n="exp.textNote"></p>
+        <p class="note" id="expTextNote" data-i18n="exp.textNote"></p>
         <pre id="expText" tabindex="0"></pre>
       </div>
     </div>

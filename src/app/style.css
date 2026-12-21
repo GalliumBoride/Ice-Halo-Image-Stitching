@@ -158,6 +158,8 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 .step.open .chev { transform: rotate(45deg); }
 .step-body { display: none; flex-direction: column; gap: 10px; padding: 0 0 18px; }
 .step.open .step-body { display: flex; }
+.pano-export { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--line); padding-top: 12px; }
+#originalNote { overflow-wrap: anywhere; }
 .step.locked .step-head h2, .step.locked .step-sum { color: var(--ink-3); }
 
 .field { display: flex; align-items: center; gap: 10px; min-height: 30px; min-width: 0; }
@@ -185,6 +187,7 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 
 .chips { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .chips:empty { display: none; }
+#customList { grid-template-columns: minmax(0, 1fr); }
 .gchip {
   display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; min-width: 0;
   border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--ink-3); font-size: 12.5px; text-align: left;

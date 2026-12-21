@@ -1,4 +1,5 @@
 // 预设晕弧的光路表. 不 import 引擎: 主线程 (按光路分给几个 Worker) 和 arcs.js 都用它.
+import { parsePath, diffuseFamily } from './paths.js';
 
 // 60° 棱镜的全部进出面组合 (Parry 弧由不同的面对产生; 一自由度, 便宜, 全算)
 const WEDGE60 = [[3, 5], [5, 3], [3, 7], [7, 3], [4, 6], [6, 4], [4, 8], [8, 4], [5, 7], [7, 5], [6, 8], [8, 6]];
@@ -14,6 +15,8 @@ const P90 = (path, extra) => ({ path, mode: 'parry', fixed: 90, mirror: true, ..
 const COL = (path, extra) => ({ path, mode: 'column', fixed: 90, mirror: true, ...extra });
 const LOW = path => ({ path, mode: 'lowitz', fixed: 270, mirror: true });
 export const ARC_PRESETS = {
+  greenler:     [COL([3, 1, 5, 6, 7, 3], { live: true, mirror: false })],
+  trankle:      [COL([3, 1, 5, 7], { live: true })],
   tangent:      [{ path: [3, 5], mode: 'column', fixed: 90 }],
   cza:          [{ path: [1, 3], mode: 'plate' }],
   cha:          [{ path: [3, 2], mode: 'plate' }],
@@ -37,4 +40,16 @@ export const ARC_PRESETS = {
 };
 
 /** 预先烘焙好的预设 (二自由度: 引擎现算要 0.3–3 s). 其余 (板晶 / Parry, 一自由度) 现算只要几毫秒, 不烘 */
-export const BAKED_IDS = Object.keys(ARC_PRESETS).filter(id => ARC_PRESETS[id].some(sp => sp.mode === 'column' || sp.mode === 'lowitz'));
+export const BAKED_IDS = Object.keys(ARC_PRESETS).filter(id => ARC_PRESETS[id].some(sp => !sp.live && (sp.mode === 'column' || sp.mode === 'lowitz')));
+
+export function canComplete(mode, faces) {
+  return mode === 'parry' && ['3-1-4-5', '3-1-5-7'].includes(faces?.join('-'));
+}
+
+export function customSpecs({ mode, path, complete }) {
+  const faces = parsePath(path);
+  if (!faces) return [];
+  if (complete && canComplete(mode, faces)) return ARC_PRESETS.subanthelic;
+  const family = mode === 'column' && diffuseFamily(faces);
+  return [{ path: faces, mode, fixed: mode === 'lowitz' ? 270 : 90, mirror: family !== 'greenler', live: !!family }];
+}

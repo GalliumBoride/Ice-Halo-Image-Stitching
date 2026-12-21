@@ -34,9 +34,10 @@ function solveBanded(band, b, n, k) {
  * n 帧; links: [{ a, b, R (a → b), sigma (弧度) }]; anchors: Map(帧 → C).
  * unary: [{ k, v, S, ang, sigma }] — 第 k 帧里相机坐标方向 v 上的那个点, 在世界里离方向 S 的角距应当是 ang (弧度).
  *   (22° 晕的内缘点: 离太阳 21.7°. 这种约束只管「晕套不套得上」, 绕太阳转多少仍由帧间配准定.)
+ * prior: { C, sigma } 上一轮朝向及允许的变化量 (弧度)。用作初值与软约束，不会替代用户固定的帧。
  * 返回 { C: 每帧的朝向或 null (接不到任何锚点), comp: 连通块编号, resid: 每条约束解完后的偏差 (度), iters }
  */
-export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary = null } = {}) {
+export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary = null, prior = null } = {}) {
   const comp = components(n, links), C = new Array(n).fill(null);
   const anchored = new Set([...anchors.keys()].map(i => comp[i]));
   // 初值: 从所有锚点同时出发, 沿约束一层层带过去 (先走跨度小的)
@@ -45,6 +46,9 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary 
   for (const a of adj) a.sort((p, q) => p.s - q.s);
   let front = [];
   for (const [i, Ci] of anchors) { C[i] = Ci.slice(); front.push(i); }
+  if (prior) for (let i = 0; i < n; i++) if (prior.C[i] && !anchors.has(i)) {
+    C[i] = prior.C[i].slice(); front.push(i); anchored.add(comp[i]);
+  }
   while (front.length) {
     const next = [];
     for (const i of front) for (const e of adj[i]) if (!C[e.to]) { C[e.to] = mul(e.R, C[i]); next.push(e.to); }
@@ -58,7 +62,7 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary 
   const un = (unary || []).filter(u => C[u.k] && id[u.k] >= 0);
   const resOf = l => log(mul(tr(l.R), mul(C[l.b], tr(C[l.a]))));
   let iters = 0;
-  if (nf && use.length) {
+  if (nf && (use.length || (prior && un.length))) {
     let kb = 0;
     for (const l of use) if (id[l.a] >= 0 && id[l.b] >= 0) kb = Math.max(kb, Math.abs(id[l.a] - id[l.b]));
     const N = 3 * nf, k = 3 * kb + 2, K = k + 1;
@@ -82,6 +86,13 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary 
             const v = -wt * M[3 * c + d], i = 3 * ib + c, j = 3 * ia + d;
             if (i >= j) add(i, j, v); else add(j, i, v);
           }
+        }
+      }
+      if (prior) {
+        const wt = 1 / (prior.sigma * prior.sigma);
+        for (let i = 0; i < n; i++) if (id[i] >= 0 && prior.C[i]) {
+          const r = log(mul(C[i], tr(prior.C[i])));
+          for (let c = 0; c < 3; c++) { const j = 3 * id[i] + c; add(j, j, wt); g[j] += wt * r[c]; }
         }
       }
       for (const u of un) {

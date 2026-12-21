@@ -9,7 +9,8 @@ import {
   photoScale, fovOfScale, scaleOfFov, scaleRange, f35OfScale, scaleOfF35,
 } from './geom.js';
 import { Renderer } from './gl.js';
-import { ARC_PRESETS } from '../presets.js';
+import { ARC_PRESETS, canComplete, customSpecs } from '../presets.js';
+import { parsePath } from '../paths.js';
 import { bakedTable } from '../baked.js';
 import { readExif, exifUtc, sunPosition } from './exif.js';
 import { computeMatch, luminanceOf } from './gains.js';
@@ -59,6 +60,7 @@ const ARCS = [     // [id, 颜色, 常用]
   ['tangent', '#fde047', true], ['cza', '#c4b5fd', true], ['supralateral', '#4ade80', true], ['parry', '#ff7849', true],
   ['cha', '#f0abfc'], ['infralateral', '#22d3ee'], ['lowitz', '#e2e8f0'], ['wegener', '#fca5a5'],
   ['helic', '#fdba74'], ['subhelic', '#a5b4fc'], ['subanthelic', '#f9a8d4'], ['tricker', '#fcd34d'],
+  ['greenler', '#6ee7b7'], ['trankle', '#fda4af'],
   ['tape14', '#5eead4'], ['tape15', '#67e8f9'], ['tape41', '#d9f99d'], ['tape51', '#fda4af'],
 ];
 const HALO_COLORS = ['#ffa62b', '#f472b6', '#f5d0fe', '#fde68a', '#a5f3fc', '#fecaca', '#bbf7d0'];
@@ -249,7 +251,7 @@ try {
 const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
 let pool = [], arcJob = 0, arcBusy = false, arcTimer = 0, refineTimer = 0, arcParts = {};
 const workerURL = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' }));
-const costOf = sp => (sp.mode === 'column' || sp.mode === 'lowitz' ? 100 : 1);
+const costOf = sp => (!sp.live && (sp.mode === 'column' || sp.mode === 'lowitz') ? 100 : 1);
 const SLOW = { subhelic: 3, tricker: 3 };   // 整块取向压成一条线的光路, 一维末端点那步最慢 (浏览器里 2–3 s): 先分、各占一个 Worker
 function newWorker() {
   const w = new Worker(workerURL);
@@ -281,7 +283,7 @@ function dispatchArcs(refine) {
       want.push({ id, specs: ARC_PRESETS[id] });
     }
     for (const cu of S.guides.custom) if (cu.on !== false && !(arcData[cu.id] && arcData[cu.id].sun === sun))
-      want.push({ id: cu.id, specs: [{ path: cu.path, mode: cu.mode, fixed: cu.mode === 'lowitz' ? 270 : 90, mirror: true }] });
+      want.push({ id: cu.id, specs: customSpecs(cu) });
     if (!want.length) return;
     // 重的光路 (柱晶 / Lowitz, 二自由度) 一条一份; 一自由度的整条辅助线一份
     const items = [];
@@ -927,34 +929,95 @@ function stampName() {
   const d = new Date(), z = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}`;
 }
-async function doExport() {
-  const list = panoList();
-  if (!list.length) { toast(t('toast.needPlaced')); return; }
-  if (S.mode !== 'pano') setMode('pano');
-  const [W, H] = exportDims(), dlg = $('dlgExport');
+function selectedGuides() {
+  const G = S.guides;
+  return [...G.radii.map(r => t('g.halo', { r })), ...GUIDES.filter(g => G.on[g[0]]).map(g => t('g.' + g[0])),
+    ...ARCS.filter(a => G.arcs[a[0]]).map(a => t('a.' + a[0])), ...G.custom.filter(c => c.on !== false).map(customLabel)];
+}
+function originalDescription(P, file, w, h) {
+  const facts = [[t('exp.source'), P.name], [t('s3.lens'), tMap('s3.lensNames')[P.lens]],
+    [t('s2.title'), S.sun.alt + '°'], ...['az', 'el', 'roll', 'fov'].filter(k => Number.isFinite(P[k])).map(k => [t('s3.' + k), +P[k].toFixed(4) + '°']),
+    [t('s1.title'), selectedGuides().join(' · ') || '—']];
+  const text = [file, t('s5.dims', { w, h }), ...facts.map(pair => pair.join('  ')), 'K = ' + photoK({ ...P, w, h }).toFixed(4) + ' px', t('exp.originalNote')].join('\n');
+  return { text, facts };
+}
+
+// 刚添加光路时可能还没到 Worker 的防抖时间。空数组表示已算完但此高度没有该弧。
+async function waitForGuides(dlg) {
+  const G = S.guides, ids = [...ARCS.filter(([id]) => G.arcs[id]).map(([id]) => id),
+    ...G.custom.filter(c => c.on !== false).map(c => c.id)];
+  const start = performance.now();
+  while (!dlg.hidden && ids.some(id => !arcLines(id))) {
+    if (performance.now() - start > 30000) throw new Error('exp.waitFailed');
+    await new Promise(r => setTimeout(r, 40));
+  }
+}
+
+let exporting = false;
+async function doExport(kind = 'pano') {
+  if (exporting) return;
+  const original = kind === 'original', P = original && cur(), list = panoList();
+  if (original && !P) return;
+  if (!original && !list.length) { toast(t(placedList().length ? 'exp.noVisible' : 'toast.needPlaced')); return; }
+  if (!original && S.mode !== 'pano') setMode('pano');
+  const [W, H] = original ? [P.ow, P.oh] : exportDims(), dlg = $('dlgExport');
+  $('expTitle').textContent = t(original ? 'exp.original' : 'exp.title');
+  $('expTextNote').textContent = t(original ? 'exp.originalNote' : 'exp.textNote');
+  if (exported) URL.revokeObjectURL(exported.url);
+  exported = null;
   $('expImg').removeAttribute('src'); hid($('expBusy'), false); $('expPct').textContent = '0%';
   $('expText').textContent = ''; $('expFacts').textContent = ''; $('expMeta').textContent = t('s5.dims', { w: W, h: H });
   dis($('btnSaveImg'), true); dis($('btnSaveTxt'), true); dis($('btnCopyTxt'), true);
   dlg.hidden = false;
-  await new Promise(r => setTimeout(r, 30));
-  exposureGains();
+  exporting = true;
   const canvas = document.createElement('canvas');
-  canvas.width = W; canvas.height = H;
-  const g = canvas.getContext('2d'), map = viewMap(S.view, [0, 0, W, H]);
-  const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather, proc: procOf() };
-  await R.exportTiles(scene, W, H, (img, x, y) => g.putImageData(img, x, y), p => { $('expPct').textContent = Math.round(p * 100) + '%'; setStatus(t('status.export', { p: Math.round(p * 100) })); });
-  if (S.exp.lines) drawGuides(g, map, W, H, Math.max(1, W / frameRect()[2]));
-  const jpeg = S.exp.fmt === 'jpeg';
-  const blob = await new Promise(r => canvas.toBlob(r, jpeg ? 'image/jpeg' : 'image/png', S.exp.quality / 100));
-  setStatus(null);
-  const base = `halo-panorama-${stampName()}`, file = `${base}.${jpeg ? 'jpg' : 'png'}`;
-  const doc = describe({
-    file, W, H, sunAlt: S.sun.alt, view: { ...S.view }, date: new Date(), blend: R.float ? S.exp.blend : 'over', feather: S.exp.feather,
-    exposure: S.exp.exposure ? 'auto' : 'off', wb: S.exp.wb ? 'auto' : 'off', guides: S.exp.lines,
-    proc: { usm: S.proc.usm ? { amount: S.proc.amount, radius: S.proc.radius, px: S.proc.radius * map.K * Math.PI / 180 } : null, br: S.proc.br ? S.proc.brMode : null },
-    photos: list.map(p => ({ name: p.name, lens: p.lens, scale: p.scale, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
-  }, lang() === 'en' ? 'en' : 'zh');
-  if (exported && exported.url) URL.revokeObjectURL(exported.url);
+  try {
+    await new Promise(r => setTimeout(r, 30));
+    if (original || S.exp.lines) await waitForGuides(dlg);
+    if (dlg.hidden) return;
+    canvas.width = W; canvas.height = H;
+    const g = canvas.getContext('2d'), proc = procOf();
+    if (!g || g.isContextLost?.()) throw new Error('exp.failed');
+    if (kind === 'color') proc.br = null;
+    const map = original ? photoMap({ ...P, w: W, h: H }) : viewMap(S.view, [0, 0, W, H]);
+    if (original) {
+      // 从原文件按 EXIF 方向解码，不经过 4096 像素的预览纹理、全景投影或 B−R。
+      const bitmap = P.keep instanceof Blob ? await createImageBitmap(P.keep) : P.keep;
+      try { g.drawImage(bitmap, 0, 0); } finally { if (bitmap !== P.keep) bitmap.close(); }
+      drawGuides(g, map, W, H, Math.max(1, Math.max(W, H) / 1200));
+    } else {
+      exposureGains();
+      const scene = { map, layers: list.map(q => ({ photo: q, gain: gainOf(q), tint: tintOf(q) })), blend: S.exp.blend, feather: S.exp.feather, proc };
+      await R.exportTiles(scene, W, H, (img, x, y) => {
+        if (dlg.hidden) throw new Error('cancelled');
+        g.putImageData(img, x, y);
+      }, p => { $('expPct').textContent = Math.round(p * 100) + '%'; setStatus(t('status.export', { p: Math.round(p * 100) })); });
+      if (S.exp.lines) drawGuides(g, map, W, H, Math.max(1, W / frameRect()[2]));
+    }
+    const jpeg = !original && S.exp.fmt === 'jpeg';
+    const blob = await new Promise(r => canvas.toBlob(r, jpeg ? 'image/jpeg' : 'image/png', S.exp.quality / 100));
+    if (!blob || g.isContextLost?.()) throw new Error('exp.failed');
+    if (dlg.hidden) return;
+    const base = (original ? P.name.replace(/\.[^.]*$/, '') + '-guides-' : 'halo-panorama-') + stampName();
+    const file = `${base}.${jpeg ? 'jpg' : 'png'}`;
+    const doc = original ? originalDescription(P, file, W, H) : describe({
+      file, W, H, sunAlt: S.sun.alt, view: { ...S.view }, date: new Date(), blend: R.float ? S.exp.blend : 'over', feather: S.exp.feather,
+      exposure: S.exp.exposure ? 'auto' : 'off', wb: S.exp.wb ? 'auto' : 'off', guides: S.exp.lines,
+      proc: { usm: proc.usm ? { ...proc.usm, px: proc.usm.radius * map.K * Math.PI / 180 } : null, br: proc.br },
+      photos: list.map(p => ({ name: p.name, lens: p.lens, scale: p.scale, w: p.w, h: p.h, az: p.az, el: p.el, roll: p.roll, gain: S.exp.exposure ? (p.autoGain || 1) : 1, ev: p.ev, masked: p.masked })),
+    }, lang() === 'en' ? 'en' : 'zh');
+    showExport(blob, file, doc, base, W, H);
+  } catch (err) {
+    if (!dlg.hidden) {
+      dlg.hidden = true;
+      console.error('Export', err);
+      toast(t(['exp.waitFailed', 'exp.noCoverage'].includes(err.message) ? err.message : 'exp.failed'));
+    }
+  } finally {
+    exporting = false; canvas.width = canvas.height = 0; setStatus(null); refresh();
+  }
+}
+function showExport(blob, file, doc, base, W, H) {
   exported = { blob, name: file, text: doc.text, txtName: `${base}.txt`, url: URL.createObjectURL(blob) };
   $('expImg').src = exported.url;
   $('expText').textContent = doc.text;
@@ -980,7 +1043,7 @@ function settingsData() {
   const G = S.guides;
   return {
     sun: { alt: S.sun.alt }, lastLens: S.lastLens,
-    guides: { on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(c => ({ path: c.path, mode: c.mode })), width: G.width, opacity: G.opacity },
+    guides: { on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(({ path, mode, complete, on }) => ({ path, mode, complete, on })), width: G.width, opacity: G.opacity },
     view: S.view, exp: S.exp, proc: S.proc, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced }, moveMode: S.moveMode, fovEdge: S.fovEdge,
   };
 }
@@ -992,7 +1055,16 @@ function applySettings(d) {
   if (Array.isArray(g.altVals)) G.altVals = g.altVals.filter(Number.isFinite).slice(0, 24);
   if (Array.isArray(g.azVals)) G.azVals = g.azVals.filter(Number.isFinite).slice(0, 24);
   if (g.arcs) G.arcs = { ...g.arcs };
-  if (Array.isArray(g.custom)) G.custom = g.custom.filter(c => c && typeof c.path === 'string').slice(0, 12).map(c => ({ id: 'c' + (++customSeq), path: c.path, mode: c.mode || 'column' }));
+  if (Array.isArray(g.custom)) {
+    G.custom = [];
+    for (const c of g.custom) {
+      const faces = typeof c?.path === 'string' && parsePath(c.path);
+      if (!faces) continue;
+      const mode = ['column', 'plate', 'parry', 'lowitz'].includes(c.mode) ? c.mode : 'column';
+      G.custom.push({ id: 'c' + (++customSeq), path: faces.join('-'), mode, complete: !!c.complete && canComplete(mode, faces), on: c.on !== false });
+      if (G.custom.length === 12) break;
+    }
+  }
   if (Number.isFinite(g.width)) G.width = clamp(g.width, 0.6, 4);
   if (Number.isFinite(g.opacity)) G.opacity = clamp(g.opacity, 0.2, 1);
   if (d.view && LENS[d.view.lens]) Object.assign(S.view, { lens: d.view.lens, fov: clamp(+d.view.fov || 180, 10, 360), az: +d.view.az || 0, el: clamp(+d.view.el || 0, -90, 90), roll: +d.view.roll || 0 });
@@ -1050,6 +1122,12 @@ async function openProject(file) {
 function chipHTML(k, id, label, color, kind, on, extra = '') {
   return `<button class="gchip${kind === 'dot' ? ' dot' : ''}" type="button" data-k="${k}" data-id="${id}" aria-pressed="${on}" style="--c:${color}" title="${label}"><i></i><span>${label}</span>${extra}</button>`;
 }
+function customLabel(c) {
+  return c.complete ? t('a.subanthelic') + ' · 3145 + 3157' : `${c.path} · ${t('mode.' + c.mode)}`;
+}
+function showPathOptions() {
+  hid($('rowComplete'), !canComplete($('cMode').value, parsePath($('cPath').value)));
+}
 function buildChips() {
   const G = S.guides, esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const gch = g => chipHTML('g', g[0], t('g.' + g[0]), g[1], g[2], !!G.on[g[0]]), ach = a => chipHTML('a', a[0], t('a.' + a[0]), a[1], 'line', !!G.arcs[a[0]]);
@@ -1057,8 +1135,11 @@ function buildChips() {
   $('guideChips2').innerHTML = GUIDES.filter(g => !g[3]).map(gch).join('');
   $('arcChips').innerHTML = ARCS.filter(a => a[2]).map(ach).join('');
   $('arcChips2').innerHTML = ARCS.filter(a => !a[2]).map(ach).join('');
-  $('customList').innerHTML = G.custom.map((cu, i) => chipHTML('c', cu.id, esc(`${cu.path} · ${t('mode.' + cu.mode)}`), CUSTOM_COLORS[i % CUSTOM_COLORS.length], 'line', cu.on !== false, `<span class="x" data-rm="${cu.id}" role="button" aria-label="×">×</span>`)).join('');
+  $('customList').innerHTML = G.custom.map((cu, i) => chipHTML('c', cu.id, esc(customLabel(cu)), CUSTOM_COLORS[i % CUSTOM_COLORS.length], 'line', cu.on !== false, `<span class="x" data-rm="${cu.id}" role="button" aria-label="×">×</span>`)).join('');
+  const mode = $('cMode').value || 'column';
   $('cMode').innerHTML = ['column', 'plate', 'parry', 'lowitz'].map(m => `<option value="${m}">${t('mode.' + m)}</option>`).join('');
+  $('cMode').value = mode;
+  showPathOptions();
   const names = tMap('s3.lensNames');
   $('phLens').innerHTML = PHOTO_LENSES.map(k => `<option value="${k}">${names[k]}</option>`).join('');
   $('vLens').innerHTML = VIEW_LENSES.map(k => `<option value="${k}">${names[k]}</option>`).join('');
@@ -1133,25 +1214,26 @@ function syncUI() {
   }
   if (run) { txt($('autoText'), t(run.stage === 'show' ? 'auto.stShow' : run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'ringpts' ? 'auto.stHalo' : run.stage === 'sky' || run.stage === 'ring' || run.stage === 'suncand' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
   cls($('progress'), 'on', arcBusy);
-  dis($('btnExportTop'), !nPlaced);
+  dis($('btnExportTop'), !P && !nPlaced);
+  txt($('btnExportTop').querySelector('span'), t(align && P ? 's5.originalShort' : 'bar.export'));
+  attr($('btnExportTop'), 'title', t(align && P ? 's5.original' : 's5.go'));
   // ① 辅助线
   const fresh = id => !!arcLines(id);
   for (const b of chipEls()) {
     const id = b.dataset.id, k = b.dataset.k;
     if (k === 'g') attr(b, 'aria-pressed', String(!!G.on[id]));
-    else if (k === 'a') {
-      const on = !!G.arcs[id], none = on && fresh(id) && !arcLines(id).length;
+    else {
+      const cu = k === 'c' && G.custom.find(c => c.id === id);
+      const on = cu ? cu.on !== false : !!G.arcs[id], none = on && fresh(id) && !arcLines(id).length;
       attr(b, 'aria-pressed', String(on)); cls(b, 'busy', on && !fresh(id)); cls(b, 'none', none);
-      attr(b, 'title', none ? t('s1.noArc', { h: S.sun.alt.toFixed(1) }) : t('a.' + id));
+      attr(b, 'title', none ? t('s1.noArc', { h: S.sun.alt.toFixed(1) }) : cu ? customLabel(cu) : t('a.' + id));
     }
-    else { const cu = G.custom.find(c => c.id === id), on = !cu || cu.on !== false; attr(b, 'aria-pressed', String(on)); cls(b, 'busy', on && !fresh(id)); }
   }
   hid($('rowAlt'), !G.on.alt); hid($('rowAz'), !G.on.azl);
   const nMore = GUIDES.filter(g => !g[3] && G.on[g[0]]).length + ARCS.filter(a => !a[2] && G.arcs[a[0]]).length;
   txt($('moreCount'), nMore ? String(nMore) : '');
   txt($('lineWOut'), G.width.toFixed(1)); txt($('lineOpOut'), Math.round(G.opacity * 100) + '%');
-  const names = [...G.radii.map(r => t('g.halo', { r })), ...GUIDES.filter(g => G.on[g[0]] && g[0] !== 'sun').map(g => t('g.' + g[0])), ...ARCS.filter(a => G.arcs[a[0]]).map(a => t('a.' + a[0]))];
-  txt($('sum1'), names.join(' · '));
+  txt($('sum1'), selectedGuides().join(' · '));
   cls($('step1'), 'active', align);
   // ② 太阳
   val($('sunR'), S.sun.alt); val($('sunN'), S.sun.alt.toFixed(1));
@@ -1204,7 +1286,7 @@ function syncUI() {
   dis($('vRoll'), V.lens === 'equirect');
   txt($('sum4'), nPlaced ? `${(lensNames[V.lens] || '').replace(/\s*\(.*\)$/, '').replace(/^.*·\s*/, '')} ${Math.round(V.fov)}°` : '');
   for (const b of $('aspSeg').children) cls(b, 'on', b.dataset.v === S.exp.aspect);
-  cls($('step4'), 'locked', !nPlaced); cls($('step5'), 'locked', !nPlaced);
+  cls($('step4'), 'locked', !nPlaced); cls($('step5'), 'locked', !P && !nPlaced);
   cls($('step4'), 'active', !align); cls($('step5'), 'active', !align);
   const sel = !align && P && P.placed ? P : null;
   txt($('selName'), sel ? sel.name : ''); hid($('selNone'), !!sel); hid($('selPanel'), !sel);
@@ -1228,8 +1310,11 @@ function syncUI() {
   for (const b of $('fmtSeg').children) cls(b, 'on', b.dataset.v === S.exp.fmt);
   hid($('rowQuality'), S.exp.fmt !== 'jpeg'); val($('quality'), S.exp.quality);
   dis($('btnExport'), !nPlaced);
+  dis($('btnExportOriginal'), !P);
+  hid($('panoExport'), !nPlaced); hid($('btnExportColor'), !S.proc.br);
+  txt($('originalNote'), P ? t('s5.originalNote', { name: P.name, w: P.ow, h: P.oh }) : '');
   txt($('exportNote'), R && R.ok && !R.float && S.exp.blend === 'feather' ? t('s5.noFloat') : t('s5.note'));
-  txt($('sum5'), nPlaced ? `${ew} × ${eh}` : '');
+  txt($('sum5'), nPlaced ? `${ew} × ${eh}` : P ? `${P.ow} × ${P.oh}` : '');
   if (S.proc.usm || S.proc.br) html($('exportProc'), t('s5.procOn', { what: procWhat() })); hid($('exportProc'), !(S.proc.usm || S.proc.br));
   // 图片处理
   const Pr = S.proc;
@@ -1285,14 +1370,16 @@ function bind() {
     save(); refresh();
   });
   const addCustom = () => {
-    const faces = $('cPath').value.split(/[-\s,]+/).filter(Boolean).map(Number);
-    const ok = faces.length >= 1 && faces.length <= 12 && faces.every(f => (f >= 1 && f <= 8) || (f >= 13 && f <= 18) || (f >= 23 && f <= 28));
-    if (!ok) { toast(t('s1.badPath')); return; }
-    S.guides.custom.push({ id: 'c' + (++customSeq), path: faces.join('-'), mode: $('cMode').value });
+    const faces = parsePath($('cPath').value), mode = $('cMode').value;
+    if (!faces) { toast(t('s1.badPath')); return; }
+    const complete = canComplete(mode, faces) && $('cComplete').checked;
+    S.guides.custom.push({ id: 'c' + (++customSeq), path: faces.join('-'), mode, complete });
     $('cPath').value = '';
     buildChips(); requestArcs(); save(); refresh();
   };
   $('cAdd').addEventListener('click', addCustom);
+  $('cPath').addEventListener('input', showPathOptions);
+  $('cMode').addEventListener('change', showPathOptions);
   $('cPath').addEventListener('keydown', e => { if (e.key === 'Enter') addCustom(); });
   $('radii').addEventListener('input', e => { S.guides.radii = numList(e.target.value).filter(v => v > 0 && v < 180).slice(0, 12); save(); refresh(); });
   $('altVals').addEventListener('input', e => { S.guides.altVals = numList(e.target.value).slice(0, 24); save(); refresh(); });
@@ -1376,14 +1463,20 @@ function bind() {
   $('swLines').addEventListener('change', e => { S.exp.lines = e.target.checked; save(); });
   $('outSize').addEventListener('change', e => { S.exp.size = +e.target.value; save(); refresh(); });
   $('quality').addEventListener('input', e => { const v = parseInt(e.target.value, 10); if (v >= 50 && v <= 100) { S.exp.quality = v; save(); } });
-  $('btnExport').addEventListener('click', doExport);
+  $('btnExport').addEventListener('click', () => doExport());
+  $('btnExportOriginal').addEventListener('click', () => doExport('original'));
+  $('btnExportColor').addEventListener('click', () => doExport('color'));
   // 图片处理
   $('swUsm').addEventListener('change', e => { S.proc.usm = e.target.checked; save(); refresh(); });
   $('swBR').addEventListener('change', e => { S.proc.br = e.target.checked; save(); refresh(); });
   $('usmAmt').addEventListener('input', e => { S.proc.amount = +e.target.value; save(); refresh(); });
   $('usmRad').addEventListener('input', e => { S.proc.radius = +e.target.value; save(); refresh(); });
   seg('brSeg', v => { S.proc.brMode = v === 'fixed' ? 'fixed' : 'scr'; });
-  $('btnExportTop').addEventListener('click', () => { if (S.mode !== 'pano') setMode('pano'); if (placedList().length) { setOpen('step5', true); $('step5').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); } });
+  $('btnExportTop').addEventListener('click', () => {
+    if (S.mode === 'align' && cur()) return doExport('original');
+    setOpen('step5', true);
+    $('step5').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
   // 画面
   seg('modeSeg', v => setMode(v));
   seg('moveSeg', v => { S.moveMode = v; });

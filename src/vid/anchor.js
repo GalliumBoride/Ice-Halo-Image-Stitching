@@ -44,11 +44,17 @@ export function pixFn(cam, w, h) {
 /** 相机坐标 → 镜头坐标系 (C 的行 = 右 / 上 / 前) */
 const toShot = (C, o) => [C[0] * o[0] + C[3] * o[1] + C[6] * o[2], C[1] * o[0] + C[4] * o[1] + C[7] * o[2], C[2] * o[0] + C[5] * o[1] + C[8] * o[2]];
 
-/** 一帧里最亮的像素 (三个通道里最小的那个的最大值). 各帧取最大 = 这段视频的「白」: 有的视频太阳只到 238 上下, 到不了 255 */
+/** 一帧的白点。最亮的千分之一像素中取下界，避免一个压缩亮点就把全片的门槛抬到太阳以上。 */
 export function whiteLevel(rgb, w, h, skip = null) {
-  let m = 0;
-  for (let j = 0; j < h; j += 2) for (let i = 0, p = 3 * j * w; i < w; i += 2, p += 6) { if (skip && skip[j * w + i]) continue; const v = Math.min(rgb[p], rgb[p + 1], rgb[p + 2]); if (v > m) m = v; }
-  return m;
+  const hist = new Uint32Array(256);
+  let n = 0;
+  for (let j = 0; j < h; j += 2) for (let i = 0, p = 3 * j * w; i < w; i += 2, p += 6) {
+    if (skip && skip[j * w + i]) continue;
+    hist[Math.min(rgb[p], rgb[p + 1], rgb[p + 2])]++; n++;
+  }
+  let left = Math.max(1, Math.ceil(n / 1000));
+  for (let i = 255; i > 0; i--) if ((left -= hist[i]) <= 0) return i;
+  return 0;
 }
 /** 亮斑的门槛: 比「白」低 8 级, 但不低于 200 (全片都没有很亮的东西 → 基本找不到, 由调用方处理) */
 export const blobThreshold = white => Math.max(200, white - 8);
@@ -506,7 +512,7 @@ export function ringLens(frames, cam, w, h, lenses = [cam.lens], dbg = null) {
 /**
  * 内缘点 → 朝向的约束: 第 k 帧里的像素点, 换成相机坐标里的方向 v; 解朝向时要求 ∠(Cᵀ·v, S) = rad.
  * frames: [{ k, pts }]; C[k]: 现在的朝向; S: 太阳 (镜头坐标系). rad 不给 = 各点现在量到的角距的中位数 (镜头尺度没用晕校过时不硬套 21.7°).
- * 明显不在圆上的点 (离 rad 超过 1.2°, 或这一帧自己配圆后的离群点) 不用. 返回 { unary: [{ k, v, S, ang (弧度), sigma (弧度) }], rad, frames, pts }
+ * 每帧单独找与同一圆心相容的点，排除屋檐、幻日等干扰。返回 { unary: [{ k, v, S, ang (弧度), sigma (弧度) }], rad, frames, pts }
  */
 export function ringUnary(frames, C, cam, w, h, S, rad = null, sigmaDeg = 0.12) {
   const ray = rayFn(cam, w, h), o = [0, 0, 0], all = [];
@@ -519,17 +525,29 @@ export function ringUnary(frames, C, cam, w, h, S, rad = null, sigmaDeg = 0.12) 
   if (rad == null) { const a = []; for (const f of all) for (const x of f.ang) if (Math.abs(x - RING_EDGE) <= 2) a.push(x); if (a.length < 12) return { unary: [], rad: RING_EDGE, frames: 0, pts: 0 }; rad = median(a); }
   const unary = []; let nf = 0;
   for (const f of all) {
-    // 这一帧自己配圆 (半径固定, 圆心从太阳出发): 离群点不要; 剩下的点离现在的太阳太远 (整帧错开 2.5° 以上) 的也不要 — 多半认错了弧
-    let idx = f.vs.map((_, i) => i).filter(i => Math.abs(f.ang[i] - rad) <= 2.5);
-    for (let it = 0; it < 2 && idx.length >= 4; it++) {
-      const fit = fitCircle(idx.map(i => f.vs[i]), f.sc, rad, true), lim = Math.max(0.3, 2.5 * 1.4826 * median(fit.res.map(Math.abs)));
-      const keep = idx.filter((_, j) => Math.abs(fit.res[j]) <= lim);
-      if (keep.length === idx.length) break;
-      idx = keep;
+    const vs = f.vs.filter((_, i) => Math.abs(f.ang[i] - rad) <= 2.5);
+    if (vs.length < 4) continue;
+    // 固定半径时两点就能定圆心。枚举点对，避免先用全部点拟合时少数强边缘拉偏圆心、同时撑大离群门槛。
+    const cr = Math.cos(rad * D2R), near = Math.cos(2.5 * D2R);
+    let best = null;
+    for (let i = 0; i < vs.length; i++) for (let j = 0; j < i; j++) {
+      const a = vs[i], b = vs[j], ab = dot(a, b), t = cr / (1 + ab);
+      const z2 = 1 - 2 * cr * t;
+      if (z2 < 0 || ab > 0.999999) continue;
+      const normal = unit(cross(a, b)), z = Math.sqrt(z2) * (dot(normal, f.sc) < 0 ? -1 : 1);
+      const c = a.map((x, k) => t * (x + b[k]) + z * normal[k]);
+      if (dot(c, f.sc) < near) continue;
+      const keep = vs.filter(v => Math.abs(Math.acos(Math.min(1, dot(c, v))) / D2R - rad) <= 0.5);
+      if (keep.length < 4 || keep.length * 2 < vs.length || (best && keep.length < best.n)) continue;
+      const fit = fitCircle(keep, c, rad, true);
+      if (dot(fit.c, f.sc) < near || fit.rms > 0.32) continue;
+      if (!best || keep.length > best.n || fit.rms < best.rms) best = { ...fit, n: keep.length };
     }
-    if (idx.length < 4) continue;
+    if (!best) continue;
+    const keep = vs.filter(v => Math.abs(Math.acos(Math.min(1, dot(best.c, v))) / D2R - rad) <= 0.5);
+    if (keep.length < 4) continue;
     nf++;
-    for (const i of idx) unary.push({ k: f.k, v: f.vs[i], S, ang: rad * D2R, sigma: sigmaDeg * D2R });
+    for (const v of keep) unary.push({ k: f.k, v, S, ang: rad * D2R, sigma: sigmaDeg * D2R });
   }
   return { unary, rad, frames: nf, pts: unary.length };
 }
@@ -582,7 +600,7 @@ export function zenithAt(M, rho, c) {
 /**
  * 幻日环模板: 天顶在 (ρ, 太阳高度 h) 时, 沿「过太阳、绕天顶」的圆取天空图的值.
  * 幻日环是一条细线: 圆上的平均值减去上下各偏 2° 的两个圆的平均值 (ridge) 才算数 — 地平线上方那种宽的亮带不算.
- * 太阳周围 10° 不看 (眩光). 返回 { ridge (按方位分八段, 各段的中位数), total (整圈平均), mean, n (取到的点数, 每点 0.5° 弧长), span (取到点的方位范围, 度) }
+ * 太阳周围 10° 不看 (眩光). 返回 { ridge (八段稳健平均), total (原始差分), mean, n (每点 0.5° 弧长), span (方位范围), support (连续亮弧的总长度, 度) }
  */
 export function parhelicScore(M, rho, h) {
   const Z = zenithAt(M, rho, 90 - h), { S, e1, e2 } = M, sh0 = Math.sin(h * D2R);
@@ -590,7 +608,8 @@ export function parhelicScore(M, rho, h) {
   const u = unit([S[0] - sh0 * Z[0], S[1] - sh0 * Z[1], S[2] - sh0 * Z[2]]), v = cross(Z, u);
   const dpsi = 0.5 / Math.max(0.2, Math.cos(h * D2R)), near = Math.cos(10 * D2R);
   const hs = [h, h + 2, h - 2].map(x => [Math.sin(x * D2R), Math.cos(x * D2R)]);
-  let s = 0, side = 0, n = 0, lo = 0, hi = 0;
+  let s = 0, side = 0, n = 0, first = 0, prev = 0, gap = 0;
+  let support = 0, run = 0, last = -Infinity;
   const os = [0, 0, 0, 0, 0, 0, 0, 0], on = [0, 0, 0, 0, 0, 0, 0, 0];      // 按方位分八段
   for (let psi = -180 + dpsi / 2; psi < 180; psi += dpsi) {
     const cp = Math.cos(psi * D2R), sp = Math.sin(psi * D2R), w0 = cp * u[0] + sp * v[0], w1 = cp * u[1] + sp * v[1], w2 = cp * u[2] + sp * v[2];
@@ -602,12 +621,25 @@ export function parhelicScore(M, rho, h) {
       if (val[q] !== val[q]) ok = false;
     }
     if (!ok) continue;
-    s += val[0]; side += 0.5 * (val[1] + val[2]); n++; if (psi < lo) lo = psi; if (psi > hi) hi = psi;
-    const o = Math.min(7, ((psi + 180) / 45) | 0); os[o] += val[0] - 0.5 * (val[1] + val[2]); on[o]++;
+    const bg = 0.5 * (val[1] + val[2]);
+    s += val[0]; side += bg;
+    if (n) gap = Math.max(gap, psi - prev); else first = psi;
+    prev = psi; n++;
+    // 一侧碰到屋檐、电线的暗边也会让差分很大。看亮带本身和两侧的反差，限制个别强边缘的票数。
+    const ridge = Math.min(1.5 * val[0], val[0] - bg - 0.25 * Math.abs(val[1] - val[2]));
+    if (ridge >= 0.6 && val[0] > Math.max(val[1], val[2])) {
+      if (psi - last > 2.1 * dpsi) run = 0;
+      last = psi;
+      // 至少连续 4°，中间允许缺一个采样点。只累计有信号的弧长。
+      if (++run >= 8) support += run === 8 ? 4 : 0.5;
+    }
+    const o = Math.min(7, ((psi + 180) / 45) | 0); os[o] += Math.max(-2, Math.min(6, ridge)); on[o]++;
   }
   // 各段的中位数: 真的幻日环整圈都在; 只在一小段上贴着别的亮线 (比如地平线) 的假圆, 多数段是 0
   const parts = []; for (let o = 0; o < 8; o++) if (on[o] >= 12) parts.push(os[o] / on[o]);
-  return { ridge: parts.length >= 3 ? median(parts) : 0, total: n ? (s - side) / n : 0, mean: n ? s / n : 0, n, span: hi - lo, parts: parts.length };
+  const span = n ? 360 - Math.max(gap, 360 + first - prev) : 0; // 跨过 ±180° 的一小段仍是一小段
+  const ridge = parts.length >= 3 ? 0.5 * (median(parts) + parts.reduce((a, b) => a + b, 0) / parts.length) : 0;
+  return { ridge, total: n ? (s - side) / n : 0, mean: n ? s / n : 0, n, span, support, parts: parts.length };
 }
 
 /**
@@ -641,7 +673,7 @@ export function findParhelic(M, rho0 = 0, rhoRange = 25, weight = null, hLo = 1,
   let rival = 0;
   const ch = Math.cos(best.h * D2R);
   for (const [rho, h, v] of cand) if (Math.hypot((rho - best.rho) * ch, h - best.h) > 6 && v > rival) rival = v;
-  return { rho: best.rho, h: best.h, ridge: best.r.ridge, mean: best.r.mean, arc: best.r.n * 0.5, span: best.r.span, z: (coarse.sc - med) / mad, rival: best.v > 0 ? rival / best.v : 1,
+  return { rho: best.rho, h: best.h, ridge: best.r.ridge, mean: best.r.mean, arc: best.r.n * 0.5, span: best.r.span, support: best.r.support, z: (coarse.sc - med) / mad, rival: best.v > 0 ? rival / best.v : 1,
     atEdge: rhoRange >= 5 && Math.abs(coarse.rho - rho0) >= rhoRange - 0.5 };
 }
 
@@ -687,7 +719,8 @@ export function solveZenith(M, prior, { hFixed = null } = {}) {
   const mir = mirrorAxis(M);
   detail.mirror = mir && { rho: mir.rho, corr: mir.corr, med: mir.med, z: mir.z, n: mir.n, atEdge: mir.atEdge };
   const mirOK = !!mir && !mir.atEdge && mir.corr >= MIRROR_OK;
-  const strong = p => !!p && !p.atEdge && p.arc >= 40 && p.span >= 60 && p.z >= 7 && p.ridge >= 1.5;
+  const strong = p => !!p && !p.atEdge && p.arc >= 40 && p.span >= 60 && p.z >= 7 && p.support >= 20 &&
+    (p.ridge >= 1.5 || (p.ridge >= 0.9 && p.support >= 80 && p.support >= 0.5 * p.arc && p.rival < 0.75));
   // 手持拍的视频多半是端平的: 候选的天顶离「画面端平」的估计越远越不可信 (各帧说法一致时按 8° 的尺度, 不一致时放宽到 25°).
   // 没有这一条, 过太阳又贴着屋顶线、电线的斜圆会和真的幻日环打成平手, 视场差 1% 就换一个胜出
   const sig = prior.flat >= 0.5 ? 8 : 25;
@@ -700,9 +733,9 @@ export function solveZenith(M, prior, { hFixed = null } = {}) {
   const long = pc && pc.arc >= 40 && pc.span >= 60;
   if (strong(pc)) {
     rho = pc.rho; h = hFixed != null ? hFixed : pc.h; how = { rho: 'parhelic', h: hFixed != null ? 'given' : 'parhelic' }; conf = mirOK ? 1 : 0.9;
-    // 没有对称轴作旁证, 别处又有一个差不多好的候选 → 不敢说准 (界面上会请用户核对)
-    if (!mirOK && pc.rival >= 0.75) conf = 0.6;
-  } else if (long && mirOK && pc.z >= 6 && pc.ridge >= 0.6 && Math.abs(pc.h - h0) <= 4 && prior.flat >= 0.5) {
+    // 低太阳时地平线也能投票。连续亮带不足可见弧长的一半，或没有对称轴且存在强对手时，提示用户核对。
+    if ((!mirOK && pc.rival >= 0.75) || (pc.h < 10 && pc.support < pc.arc / 2)) conf = 0.6;
+  } else if (long && mirOK && pc.support >= 15 && pc.z >= 6 && pc.ridge >= 0.6 && Math.abs(pc.h - h0) <= 4 && prior.flat >= 0.5) {
     // 淡的幻日环: 单看不够, 但它与对称轴 (左右 2.5° 内)、与「画面端平」的估计 (4° 内) 都对得上 → 采用
     rho = pc.rho; h = hFixed != null ? hFixed : pc.h; how = { rho: 'parhelic', h: hFixed != null ? 'given' : 'parhelic' }; conf = 0.8;
   } else if (hFixed != null) { h = hFixed; how.h = 'given'; } else {

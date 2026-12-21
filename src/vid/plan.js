@@ -4,7 +4,7 @@
 // 无 DOM, 浏览器 / Worker / Node 共用.
 
 import { LENS } from '../app/geom.js';
-import { mul, tr, angleDeg, I3, exp } from './rot.js';
+import { mul, tr, angleDeg, I3, exp, log } from './rot.js';
 import { rescale } from './calib.js';
 import { rayFn } from './anchor.js';
 
@@ -19,6 +19,28 @@ export function fovShortDeg(cam, w, h) {
 
 /** 配准结果够不够当约束 */
 export const accepted = (r, need = TH.accept) => !!r && r.c1 >= need && r.ov >= TH.minOv;
+
+/** 平滑快扫偶尔会沿一条光带滑错位置。在两边各找一步一致的运动，只用来给图像配准另一个初值。 */
+export function retryPairs(adj, fovShort) {
+  const out = [];
+  for (let i = 0; i < adj.length; i++) {
+    const r = adj[i];
+    if (accepted(r, 0.96)) continue;
+    let best = null;
+    for (let a = i - 1; a >= Math.max(0, i - 3); a--) for (let b = i + 1; b <= Math.min(adj.length - 1, i + 3); b++) {
+      if (!accepted(adj[a]) || !accepted(adj[b])) continue;
+      const A = adj[a].R, B = adj[b].R, speed = (angleDeg(A) + angleDeg(B)) / 2;
+      if (speed < 0.06 * fovShort || angleDeg(mul(A, tr(B))) > 0.4 * speed) continue;
+      if (best && best.gap <= b - a) continue;
+      const u = log(A), v = log(B);
+      best = { R: exp(u.map((x, k) => (x * (b - i) + v[k] * (i - a)) / (b - a))), speed, gap: b - a };
+    }
+    if (best && (!accepted(r, TH.weak) || angleDeg(mul(r.R, tr(best.R))) > 0.55 * best.speed)) {
+      out.push({ a: i, b: i + 1, inits: [best.R], robust: false, speed: best.speed });
+    }
+  }
+  return out;
+}
 
 /**
  * 相邻帧配准 → 接力用的每一步转动. adj[i] = 第 i → i+1 帧的结果 (或 null).
@@ -63,12 +85,13 @@ export function longPairs(n, chain, fovShort, { span1 = 12, span2 = 24 } = {}) {
 
 /**
  * 把配准结果变成约束. adj[i]: 相邻; long: [{ a, b, cls, res }].
- * 相邻帧: 相关很高 (≥ 0.9) 直接收; 一般 (≥ 0.5) 的要有一条跨过它的远距离配准与接力对得上才收 —
+ * 相邻帧: 相关很高 (≥ 0.9) 直接收; 一般 (≥ 0.5) 的要有一条跨过它的远距离配准与接力对得上，或有连续快速转动支持 —
  *   叠化 (两个镜头叠在一起的那几帧) 两头都「配得上一点」, 但跨过去的配不上, 这样就不会把两个镜头接错.
  * 返回 { links: [{ a, b, R, sigma, kind }], cuts: [断开处的帧号 i (i 与 i+1 之间)] }
  */
 export function assemble(n, adj, long, fovShort) {
-  const links = [], okLong = long.filter(l => accepted(l.res));
+  const links = [], okLong = long.filter(l => accepted(l.res) && (l.shaky || !l.R0 ||
+    angleDeg(mul(l.R0, tr(l.res.R))) < 2 + 0.2 * angleDeg(l.R0)));
   const support = new Uint8Array(Math.max(0, n - 1));
   for (const l of okLong) {
     let all = true;
@@ -79,10 +102,25 @@ export function assemble(n, adj, long, fovShort) {
     if (off <= 1 + 0.1 * angleDeg(l.res.R)) for (let i = l.a; i < l.b; i++) support[i] = 1;
   }
   const half = 0.09 * fovShort;
+  // 快扫时隔两帧往往已经没有足够的重叠。必须有实际配准，且邻近两步的轴、方向和转速都与它相符。
+  // 不用外推去填缺帧，剪辑点两侧各自的运动也不能替跨剪辑点的配准投票。
+  const steady = i => {
+    const r = adj[i];
+    if (!accepted(r, 0.6) || angleDeg(r.R) < half) return false;
+    const tol = 0.45 * angleDeg(r.R);
+    const agrees = j => accepted(adj[j]) && angleDeg(mul(adj[j].R, tr(r.R))) < tol;
+    return (agrees(i - 1) && agrees(i + 1)) ||
+      (accepted(r, 0.8) && (i === 0 || i === n - 2) && (agrees(i + 1) || agrees(i - 1) || agrees(i - 2) || agrees(i + 2))) ||
+      (accepted(r) && ((agrees(i - 1) && agrees(i - 2)) || (agrees(i + 1) && agrees(i + 2))));
+  };
   for (let i = 0; i < n - 1; i++) {
     const r = adj[i];
-    if (!(accepted(r, TH.strong) || (accepted(r, TH.weak) && support[i]))) continue;
-    links.push({ a: i, b: i + 1, R: r.R, sigma: (angleDeg(r.R) >= half ? 0.07 : 0.25) * D2R, kind: 'adj' });
+    // 同一片天的跳剪也可能匹配得很好。没有跨帧佐证，且位移远超前后两步时，保留剪辑点。
+    if (!support[i] && r && r.ov < 0.4 && accepted(adj[i - 1]) && accepted(adj[i + 1]) &&
+        angleDeg(r.R) > Math.max(0.55 * fovShort, 3 * angleDeg(adj[i - 1].R), 3 * angleDeg(adj[i + 1].R))) continue;
+    const supported = accepted(r, TH.strong) || (accepted(r, TH.weak) && support[i]);
+    if (!supported && !steady(i)) continue;
+    links.push({ a: i, b: i + 1, R: r.R, sigma: (supported && angleDeg(r.R) >= half ? 0.07 : 0.25) * D2R, kind: 'adj' });
   }
   for (const l of okLong) links.push({ a: l.a, b: l.b, R: l.res.R, sigma: (l.cls === 1 ? 0.05 : 0.07) * D2R, kind: 'long' });
   // 断开处: i 与 i+1 之间没有任何约束跨过
@@ -149,6 +187,22 @@ export function sunPairs(blobs, cam, w, h, { minGap = 16, max = 12 } = {}) {
   const out = [];
   for (let k = 0; k < max; k++) out.push(all[Math.floor((k + 0.5) * all.length / max)]);
   return out;
+}
+
+/** 同一次回转的多对帧，闭合差在镜头坐标系里应当接近。排除把太阳和幻日等相似亮点对在一起的孤立错配。 */
+export function consistentLoops(C, comp, loops) {
+  const drift = loops.map(l => mul(tr(C[l.b]), mul(l.res.R, C[l.a])));
+  return loops.filter((l, i) => {
+    const near = [];
+    for (let j = 0; j < loops.length; j++) {
+      const p = loops[j];
+      if (comp[l.a] === comp[p.a] && Math.abs(l.a - p.a) <= 20 && Math.abs(l.b - p.b) <= 20) near.push(j);
+    }
+    if (near.length < 4) return true;
+    const agrees = (a, b) => angleDeg(mul(drift[a], tr(drift[b]))) <= 4;
+    if (near.some(j => j !== i && agrees(i, j))) return true;
+    return !near.some(j => near.filter(k => agrees(j, k)).length > near.length / 2);
+  });
 }
 
 /**

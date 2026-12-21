@@ -21,7 +21,7 @@ import { I3 } from '../vid/rot.js';
 
 /* global VID_WORKER_SRC */
 const CAP = 30;                         // 与 vidworker.js 相同
-const POOL = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 2) - 1));
+const POOL = Math.max(1, Math.min(6, (globalThis.navigator?.hardwareConcurrency || 2) - 1));
 // 进度条: 每个阶段占「剩下的」多少
 const SHARE = { coarse: 0.04, cost: 0.1, ringpts: 0.06, suncand: 0.15, adj: 0.25, long: 0.55, loop: 0.25, sky: 0.6, ring: 0.5 };
 
@@ -206,8 +206,10 @@ export function createAuto(api) {
       const taken = new Set([...anchors.keys()].map(k => g.comp[k]));
       for (const s of g.auto.shots) {
         if (taken.has(s.comp)) continue;
-        const k0 = g.comp.indexOf(s.comp), C = worldPose(g.auto, k0);
-        if (C) { anchors.set(k0, C); autoUsed++; }
+        // 自动解已经逐帧用晕校正过。只固定第一帧再按帧间配准重解，会把其余帧的校正全部丢掉。
+        // 用户接手的镜头仍只听手动锚点，其它镜头直接沿用最终朝向。
+        for (let k = 0; k < g.n; k++) if (g.comp[k] === s.comp) anchors.set(k, worldPose(g.auto, k));
+        autoUsed++;
       }
     }
     let placed = 0, left = 0;
@@ -251,7 +253,7 @@ export function createAuto(api) {
       if (!ok) return;
       const res = g.auto;
       // 视场: 画面转得够多 (定得出来) 或者被闭环 / 22° 晕校过, 才写进还没放上的照片
-      if (res.calib && (res.calib.sharp >= 0.03 || res.loops > 0 || res.ringFix)) for (const P of g.photos) if (alive(P) && !P.placed) { P.lens = g.cam.lens; P.scale = g.cam.scale; P.fovSrc = 'set'; }
+      if (res.calib && (res.calib.sharp >= 0.03 || res.loops > 0 || res.ringFix || res.ringCal)) for (const P of g.photos) if (alive(P) && !P.placed) { P.lens = g.cam.lens; P.scale = g.cam.scale; P.fovSrc = 'set'; }
       if (res.shots.length && res.h != null && g.hFixed == null) api.setSun(res.h);
       report(g, solveAndApply(g), true);
     }).catch(failed(g));

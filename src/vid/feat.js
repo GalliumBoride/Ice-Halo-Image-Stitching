@@ -187,10 +187,20 @@ export function staticMask(frames, w, h) {
   for (let y = 1; y < h - 1; y++)
     for (let x = 1; x < w - 1; x++) {
       const i = y * w + x;
-      if (dev[i] >= 3) continue;
-      still[i] = 1;
       const gx = med[i + 1] - med[i - 1], gy = med[i + w] - med[i - w];
-      if (Math.abs(gx) + Math.abs(gy) >= 12) { seed[i] = 1; nSeed++; }
+      if (dev[i] < 3) {
+        still[i] = 1;
+        if (Math.abs(gx) + Math.abs(gy) >= 12) { seed[i] = 1; nSeed++; }
+      } else if (K >= 8 && Math.abs(gx) + Math.abs(gy) >= 24) {
+        // 半透明台标会随底图变亮变暗，但同一位置的笔画边缘方向保持不变。
+        const len = Math.hypot(gx, gy);
+        let consistent = 0;
+        for (const l of pick) {
+          const dx = l[i + 1] - l[i - 1], dy = l[i + w] - l[i - w];
+          if (gx * dx + gy * dy > len * Math.max(10, 0.75 * Math.hypot(dx, dy))) consistent++;
+        }
+        if (consistent >= 0.85 * K) { seed[i] = 1; nSeed++; }
+      }
     }
   if (nSeed < 12) return new Uint8Array(n);
   // 种子向外扩 (在「不动」的范围内多扩一些: 台标框的底色也算进去), 最后再整体扩一圈

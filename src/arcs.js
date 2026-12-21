@@ -3,21 +3,19 @@
 //   一自由度 (板晶 / Parry): endpoints1D 的 runs — 按参数顺序、一直画到精确末端点的折线.
 //   二自由度 (柱晶 / Lowitz): computeOri → computeEps → computeLines (同 oriStages), 取焦散族 J = 0 的连线,
 //     连同它的补线 (fl.conn); 只画成立的那几段. 整块取向被压成一条线的退化光路 (下日弧、Tricker 弧…) 取 eps.runs.
+//   水平柱晶弥散弧: 用 Chain3 沿基面和柱面全反射临界线取样 (见 diffuse.js)。
 // 输出: 折线数组, 每条是 Float32Array [x, y, z, …] (单位方向; 世界系与引擎相同: x 朝太阳方位, z 天顶).
 
 import { setConfig, computeOri, computeEps, computeLines, isTwoDof } from './engine/pipeline.js';
 import { modeParams } from './engine/formlogic.js';
-import { PathCtx, faceOk } from './engine/lp.js';
+import { PathCtx } from './engine/lp.js';
+import { parsePath, diffuseFamily } from './paths.js';
+import { diffuseEdges } from './diffuse.js';
+export { parsePath } from './paths.js';
 import { isCollapsed } from './engine/collapse.js';
 import { endpoints1D, spec1 } from './engine/ep1.js';
 
 const MODE_IDX = { column: 0, plate: 1, parry: 2, lowitz: 3 };
-
-export function parsePath(s) {
-  const faces = String(s || '').split(/[-\s,]+/).filter(Boolean).map(Number);
-  if (!faces.length || faces.some(f => !Number.isInteger(f) || !faceOk(f))) return null;
-  return faces;
-}
 
 /** Light-Point-Trace 的线 (每点 x, y, z, 成立与否) → 只取成立的连续段 */
 function validRuns(flats) {
@@ -42,10 +40,13 @@ export function traceArc(spec, sun, n = 1.31) {
   const faces = Array.isArray(spec.path) ? spec.path : parsePath(spec.path);
   if (!faces) return [];
   const mi = MODE_IDX[spec.mode] ?? 0, fixedDeg = Number.isFinite(spec.fixed) ? spec.fixed : (mi === 3 ? 270 : 90);
-  setConfig({ sun, n, partial: !!spec.partial, zenHalf: false, aperture: { on: false } });
+  const family = mi === 0 && fixedDeg === 90 && diffuseFamily(faces);
+  setConfig({ sun, n, partial: !family && !!spec.partial, zenHalf: false, aperture: { on: false } });
   const P = new PathCtx(faces), { om, fx } = modeParams(mi, fixedDeg);
   let lines = [];
-  if (!isTwoDof(mi)) {
+  if (family) {
+    lines = diffuseEdges(P, om, sun, n, family);
+  } else if (!isTwoDof(mi)) {
     const E = endpoints1D(P, om, fx, spec1(P, om, fx, mi, fixedDeg));
     lines = (E.runs || []).map(r => Array.from(r));
   } else if (isCollapsed(P, om, fx)) {

@@ -5,7 +5,9 @@
 //   ② 亲手对一帧 (只在有真值时): 把第 ANCHOR 帧拿下来, 设成真值 (镜头也用真值的) 再放上 → 按用户的镜头重新配准, 再逐帧比.
 //   ③ CANCEL=1 (要有真值): 全自动跑到一半点「取消」, 再亲手对一帧 → 走「亲手对一帧, 其余跟上」的老流程.
 import fs from 'node:fs';
-import { camFromBasis } from '../src/app/geom.js';
+import { basis, camFromBasis } from '../src/app/geom.js';
+import { worldPose } from '../src/vid/pilot.js';
+import { angleDeg, mul, tr } from '../src/vid/rot.js';
 
 export default async function (t) {
   const VIDEO = process.env.VIDEO, TRUTH = process.env.TRUTH ? JSON.parse(fs.readFileSync(process.env.TRUTH, 'utf8')) : null;
@@ -64,6 +66,21 @@ export default async function (t) {
   console.log('toast:', st.toast);
   if (st.auto) {
     const a = st.auto;
+    // 最终照片必须保留逐帧校正，不可在写入时只用第一帧重建整段。
+    const res = JSON.parse(await t.ev(`JSON.stringify((() => {
+      const a = __stitch.auto.groups[0].auto;
+      return { C: a.C, comp: a.comp, shots: a.shots.map(({comp, W}) => ({comp, W})) };
+    })())`));
+    let worst = 0;
+    g.ks.forEach((k, i) => {
+      const target = worldPose(res, k);
+      if (!!target !== !!st.placed[i]) throw new Error('Unexpected placement of photo ' + i);
+      if (!target) return;
+      const [az, el, roll] = st.poses[i], b = basis({ az, el, roll });
+      worst = Math.max(worst, angleDeg(mul([...b.r, ...b.u, ...b.f], tr(target))));
+    });
+    if (!(worst < 1e-5)) throw new Error('Photo orientation changed after automatic alignment by ' + worst + '°');
+    console.log('maximum change when applying the automatic poses:', worst.toExponential(2) + '°');
     console.log(`lens: self-calibrated ${a.calib.lens} × ${a.calib.scale.toFixed(4)} (sharpness ${a.calib.sharp.toFixed(3)})` + (a.loopFix ? `, loops × ${a.loopFix.kappa.toFixed(4)} (${a.loopFix.before.toFixed(2)}° → ${a.loopFix.after.toFixed(2)}°)` : '') + (a.ringFix ? `, 22° ring × ${a.ringFix.factor.toFixed(4)}` : '') + `; photos now ${st.scales.join(' | ')}; ${a.loops} loop links` + (TRUTH ? `   [truth scale ${((await t.ev(`__stitch.S.photos[0].ow`)) / 2 / TRUTH.F).toFixed(4)}]` : ''));
     console.log(`sun height ${a.h == null ? '—' : a.h.toFixed(2) + '°'} → set to ${st.sun.alt}° (locked ${st.sun.locked})` + (TRUTH ? `   [truth ${TRUTH.HS.toFixed(2)}°]` : '') + `, confidence ${a.conf.toFixed(2)}`);
     for (const x of a.shots) console.log(`  shot ${x.comp}: ${x.frames} tracking frames, sun in ${x.sun}, ring ${x.ring ? x.ring[0].toFixed(2) + '° ±' + x.ring[1].toFixed(2) + ' (' + x.ring[2] + '/12)' : '—'}, level-frame estimate ${x.h0.toFixed(2)}°, sun height ${x.h.toFixed(2)}°, roll ${x.rho.toFixed(2)}° [${x.how.rho}/${x.how.h}] conf ${x.conf.toFixed(2)}, sky covered ${(100 * x.cover).toFixed(0)}%`);

@@ -531,25 +531,34 @@ export class Renderer {
     const st = this._procPrep(scene, W, H, W, H, 'x');
     const buf = new Uint8Array(tile * tile * 4);
     const nx = Math.ceil(W / tile), ny = Math.ceil(H / tile);
-    let done = 0;
-    for (let j = 0; j < ny; j++)
-      for (let i = 0; i < nx; i++) {
+    let done = 0, covered = false;
+    try {
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
         const tx = i * tile, ty = j * tile, tw = Math.min(tile, W - tx), th = Math.min(tile, H - ty);
         const { T, feather } = this._accumulate(scene, tile, tile, [1, tx, 1, ty + tile], 'xt');
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.out.fb);
+        if (gl.isContextLost() || gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+          throw new Error('Export framebuffer unavailable');
         gl.viewport(0, 0, tile, tile);
         if (st) this._proc(T, feather, st, [1, tx, 1, ty + tile], true, [0, 0, 0]);
         else this._resolve(T, feather, true, [0, 0, 0]);
         // 片元 y 向上: 画面第 ty 行在缓冲的最上面一行 (tile − 1), 往下读 th 行
         gl.readPixels(0, tile - th, tw, th, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+        if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error('Export readback failed');
+        if (!covered) for (let a = 3; a < tw * th * 4; a += 4) {
+          if (buf[a]) { covered = true; break; }
+        }
         const img = new ImageData(tw, th), row = tw * 4;
         for (let y = 0; y < th; y++) img.data.set(buf.subarray((th - 1 - y) * row, (th - y) * row), y * row);
         put(img, tx, ty);
         if (onProgress) onProgress(++done / (nx * ny));
         await new Promise(r => setTimeout(r, 0));
       }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    const A = this.accs.xt;                        // 导出一块的累加缓冲 (2048², 半浮点两张) 用完就放掉
-    if (A) { gl.deleteFramebuffer(A.fb); gl.deleteTexture(A.t0); gl.deleteTexture(A.t1); this.accs.xt = null; }
+      if (!covered) throw new Error('exp.noCoverage');
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const A = this.accs.xt;                        // 导出一块的累加缓冲 (2048², 半浮点两张) 用完就放掉
+      if (A) { gl.deleteFramebuffer(A.fb); gl.deleteTexture(A.t0); gl.deleteTexture(A.t1); this.accs.xt = null; }
+    }
   }
 }

@@ -37,7 +37,9 @@ export function createVideoTool(api) {
   function autoPlan() {
     const ts = times(), n = ts.length;
     if (n < 2 || !vid.videoWidth) return null;
-    const m = Math.max(1, Math.min(Math.ceil((ts[1] - ts[0]) / A_STEP - 1e-9), Math.floor((A_MAX - 1) / (n - 1))));
+    // 十秒左右就扫完一圈的短片，隔 0.25 s 可能已转过半个短边。加密跟踪帧，保留用户选定的成片间隔。
+    const step = Math.max(A_STEP / 2, Math.min(A_STEP, (ts[n - 1] - ts[0]) / 64));
+    const m = Math.max(1, Math.min(Math.ceil((ts[1] - ts[0]) / step - 1e-9), Math.floor((A_MAX - 1) / (n - 1))));
     const all = [];
     for (let i = 0; i < n - 1; i++) for (let j = 0; j < m; j++) all.push(ts[i] + (ts[i + 1] - ts[i]) * j / m);
     all.push(ts[n - 1]);

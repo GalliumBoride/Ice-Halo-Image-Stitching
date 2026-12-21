@@ -46,6 +46,7 @@ export function ncc(LA, LB, cam, R, step) {
   const lens = cam.lens, lin = lens === 'linear', Lm = LENS[lens], g = Lm.g, tmax = Lm.max;
   const r0 = R[0], r1 = R[1], r2 = R[2], r3 = R[3], r4 = R[4], r5 = R[5], r6 = R[6], r7 = R[7], r8 = R[8];
   const abp = LA.bp, ach = LA.ch, am = LA.m, bbp = LB.bp, bch = LB.ch, bm = LB.m, wm1 = w - 1, hm1 = h - 1;
+  const sky = cam.sky, ground = w * h * 0.65;
   let cnt = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0, ta = 0, tb = 0, taa = 0, tbb = 0, tab = 0;
   for (let k = 0; k < n; k++) {
     const ib = idx[k];
@@ -67,9 +68,10 @@ export function ncc(LA, LB, cam, R, step) {
     const x0 = px | 0, y0 = py | 0, i0 = y0 * w + x0;
     if (!(am[i0] & am[i0 + 1] & am[i0 + w] & am[i0 + w + 1])) continue;
     const fx = px - x0, fy = py - y0, w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
-    const a1 = abp[i0] * w00 + abp[i0 + 1] * w10 + abp[i0 + w] * w01 + abp[i0 + w + 1] * w11;
-    const a2 = ach[i0] * w00 + ach[i0 + 1] * w10 + ach[i0 + w] * w01 + ach[i0 + w + 1] * w11;
-    const b1 = bbp[ib], b2 = bch[ib];
+    const wt = sky && (ib >= ground || i0 >= ground) ? 0.15 : 1;
+    const a1 = wt * (abp[i0] * w00 + abp[i0 + 1] * w10 + abp[i0 + w] * w01 + abp[i0 + w + 1] * w11);
+    const a2 = wt * (ach[i0] * w00 + ach[i0 + 1] * w10 + ach[i0 + w] * w01 + ach[i0 + w + 1] * w11);
+    const b1 = wt * bbp[ib], b2 = wt * bch[ib];
     cnt++;
     sa += a1; sb += b1; saa += a1 * a1; sbb += b1 * b1; sab += a1 * b1;
     ta += a2; tb += b2; taa += a2 * a2; tbb += b2 * b2; tab += a2 * b2;
@@ -78,7 +80,7 @@ export function ncc(LA, LB, cam, R, step) {
   if (cnt < 0.10 * n) { OUT[0] = 1; OUT[1] = 0; OUT[2] = 0; OUT[3] = ov; return OUT; }
   const c1 = (sab - sa * sb / cnt) / Math.sqrt((saa - sa * sa / cnt) * (sbb - sb * sb / cnt) + 1e-12);
   const c2 = (tab - ta * tb / cnt) / Math.sqrt((taa - ta * ta / cnt) * (tbb - tb * tb / cnt) + 1e-12);
-  OUT[0] = 1 - 0.5 * (c1 + c2); OUT[1] = c1; OUT[2] = c2; OUT[3] = ov;
+  OUT[0] = 1 - (sky ? 0.9 * c1 + 0.1 * c2 : 0.5 * (c1 + c2)); OUT[1] = c1; OUT[2] = c2; OUT[3] = ov;
   return OUT;
 }
 
@@ -125,6 +127,8 @@ export function refine(LA, LB, cam, Rb, step, size, tol) {
 export function register(FA, FB, cam, R0) {
   const co = refine(FA.L[1], FB.L[1], cam, R0 || I3(), 3, 0.6 * D2R, 2e-4);
   const fi = refine(FA.L[0], FB.L[0], cam, co.R, 3, 0.15 * D2R, 5e-5);
+  // 粗层的掩膜向外扩得更远，有效像素不足时 co 可能只是未经优化的初值。
+  if (co.ov < 0.15 && fi.ov >= 0.2 && fi.c1 >= 0.8) return fi;
   if (fi.c1 < 0.6 || angleDeg(mul(fi.R, tr(co.R))) > 1.0) return co;
   return fi;
 }
@@ -168,7 +172,7 @@ export function registerRobust(FA, FB, cam, inits, need = 0.75) {
   if (out.c1 >= need && out.ov >= 0.2) return out;
   for (const c of searchInit(FA, FB, cam)) {
     const r = register(FA, FB, cam, c.R);
-    if (r.ov >= 0.15 && r.c1 + r.c2 > out.c1 + out.c2 + 0.02) { out = r; out.searched = true; }
+    if (r.ov >= 0.15 && r.cost < out.cost - 0.01) { out = r; out.searched = true; }
   }
   return out;
 }
