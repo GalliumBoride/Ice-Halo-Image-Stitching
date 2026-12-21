@@ -1,4 +1,4 @@
-// 336 弧表的名字 — 由 myown/experiments/arc_naming/export_web.py 生成, 不要手改.
+// 336 弧表的名字 — 由 myown/1_平行光_光点法/experiments/arc_naming/export_web.py 生成, 不要手改.
 // Parry / Column / Plate 取自 IceHaloSimulatorPrototype 的 ArcData.cs; Lowitz 是按同一套规则提议的名字 (待定).
 // 每行: [母曲面号, 光路 (面号按 MotherSurfaceKernel: 柱面 3–8 法线依次 0°, 60°, …), Parry, Column, Plate, Lowitz]
 export const ARC_ROWS = [

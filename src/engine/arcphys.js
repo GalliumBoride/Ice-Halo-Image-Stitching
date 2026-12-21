@@ -1,4 +1,4 @@
-// 336 弧表每行的真实光路 — 由 myown/experiments/arc_naming/export_phys.mjs 生成, 不要手改.
+// 336 弧表每行的真实光路 — 由 myown/1_平行光_光点法/experiments/arc_naming/export_phys.mjs 生成, 不要手改.
 // 表里每行的 Raypath 只是代数代表 (常常没有取向能走通). 这里按 C# ArcClassifierForm 的反向生成 (签名 + 合成镜 + CheckReachability) 找真光路,
 // 每行: [全反射下能走通的, 允许部分反射时能走通的], 面号同表 (MotherSurfaceKernel), 最短长度上的全部 (最多 40 条).
 export const ARC_PHYS = [
