@@ -478,6 +478,16 @@
         <p class="note" id="vidNameEg"></p>
         <label class="switch" data-i18n-title="vid.autoTitle"><input type="checkbox" id="vidAuto" checked><span class="sw"></span><span data-i18n="vid.auto">Fully automatic: finds the sun and the zenith by itself</span></label>
         <p class="note" id="vidAutoNote"></p>
+        <details id="vidOptions">
+          <summary><span data-i18n="vid.options">Field of view and fast pans</span><span class="unit" id="vidOptionsValue"></span></summary>
+          <div class="field">
+            <label for="vidFov" data-i18n="vid.fov">Long-edge FOV</label>
+            <span class="numbox"><input id="vidFov" type="number" min="5" max="150" step="any" aria-describedby="vidFovNote"><i>°</i></span>
+          </div>
+          <p class="note" id="vidFovNote" data-i18n="vid.fovNote">Leave blank for automatic calibration. A value fixes the rectilinear field of view of the video.</p>
+          <label class="switch"><input type="checkbox" id="vidDense"><span class="sw"></span><span data-i18n="vid.dense">Track fast pans more closely</span></label>
+          <p class="note" data-i18n="vid.denseNote">Uses extra tracking frames. The selected frames stay the same.</p>
+        </details>
         <div class="vid-actions">
           <button class="btn primary big" id="btnVidAdd" data-i18n="vid.add">Add frames to the stitching</button>
           <button class="btn big" id="btnVidSave" data-i18n="vid.save">Save frames to a folder…</button>

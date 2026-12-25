@@ -105,8 +105,10 @@ function recordKey(name, w, h, frame) {
   const key = keyOf(name, w, h), v = videos.get(frame?.videoId);
   if (!v) return key;
   // 同名同一时刻在不同的选帧方案里可能对应不同的跟踪帧和锚点。
-  const { fromSec, toSec, everySec, autoRequested } = v.selection || {};
-  return JSON.stringify([key, v.name, v.sizeBytes, frame.timeSec, fromSec, toSec, everySec, autoRequested]);
+  const { fromSec, toSec, everySec, autoRequested, fixedFovDeg, denseTracking } = v.selection || {};
+  const parts = [key, v.name, v.sizeBytes, frame.timeSec, fromSec, toSec, everySec, autoRequested];
+  if (fixedFovDeg || denseTracking) parts.push(fixedFovDeg || null, !!denseTracking);
+  return JSON.stringify(parts);
 }
 
 // ---------------------------------------------------------------- 小工具: 只在值变了时才写 DOM
@@ -569,6 +571,9 @@ async function addVideoFrames(files, video, frames, grp) {
   const photos = await addFiles(files, frames);
   if (!photos.length) { videos.delete(video.id); return; }
   if (photos.every(p => p.placed)) { video.state = 'restored'; return; }
+  if (video.selection.fixedFovDeg) for (const p of photos) if (!p.touched) {
+    p.lens = 'linear'; p.scale = scaleOfFov(p.lens, video.selection.fixedFovDeg); p.fovSrc = 'set';
+  }
   if (!grp || photos.length < 2 || !auto) return;
   const g = auto.addGroup({ ...grp, video, photos, ks: photos.map(p => p.frame.trackingIndex) });
   const first = S.photos.indexOf(photos.find(p => !p.placed));
@@ -1591,8 +1596,9 @@ if (R.ok) {
 const fx = FLAGS.has('nofx') ? null : createScanFx({ canvas: $('fx'), t, storeKey: STORE_FX, onChange: vis => { cls(plot, 'fx-on', vis); if (vis) { clearTimeout(toastTimer); $('toast').hidden = true; } refresh(); } });
 const auto = createAuto({
   S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed, fx, land,
-  // 这组视频帧之外已经有照片放上天球 → 太阳高度已经定了, 自动对齐不改它
-  sunFixed: g => (S.photos.some(p => p.placed && p.vg !== g) ? S.sun.alt : null),
+  arcTable: baked,
+  // 尊重用户预先锁定的太阳高度，以及其他照片已经采用的高度。
+  sunFixed: g => (S.sun.locked || S.photos.some(p => p.placed && p.vg !== g) ? S.sun.alt : null),
   // 自动认出的太阳高度 (取到 0.1°: 正好落在预先算好的晕弧上)
   setSun: h => { S.sun.alt = clamp(Math.round(h * 10) / 10, -10, 90); S.sun.locked = true; S.sun.touched = true; guideCache.key = ''; requestArcs(); },
 });

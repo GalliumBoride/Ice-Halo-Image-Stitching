@@ -53,7 +53,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
   function begin(g, info) {
     G = g;
     st = {
-      given: info.given || null, skip: info.skip || null, workers: info.workers || 1,
+      locate: info.locate, skip: info.skip || null, workers: info.workers || 1,
       stage: info.given ? 'adj' : 'coarse', count: 0, done: 0, cam: info.given || null, lens: null,
       adj: new Float32Array(Math.max(0, g.n - 1)).fill(NaN), arcs: [], loops: [], cuts: [], cursors: [],
       latest: [], follow: 0, shown: null, shownAt: 0, seq: 0,
@@ -151,8 +151,8 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         break;
       }
       case 'sunPick': {
-        const K = st.cands; if (K && K.comp === e.comp) { K.pick = e.pick; K.byHalo = e.byHalo; K.same = e.same || []; K.doneAt = performance.now(); }
-        say('sun', e.byHalo ? t('fx.lgPick', { i: e.pick + 1 }) : t('fx.lgPickBlob'), !e.byHalo);
+        const K = st.cands; if (K && K.comp === e.comp) { K.pick = e.pick; K.byHalo = e.byHalo || e.apex != null; K.same = e.same || []; K.doneAt = performance.now(); }
+        say('sun', e.apex != null ? t('fx.lgPickApex', { i: e.pick + 1 }) : e.byHalo ? t('fx.lgPick', { i: e.pick + 1 }) : t('fx.lgPickBlob'), !e.byHalo && e.apex == null);
         break;
       }
       case 'sunHalo': say('ring', `22° ${e.q.r22.n}/${e.q.r22.of}  46° ${e.q.r46.n}/${e.q.r46.of}`); break;
@@ -644,7 +644,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
 
   /** 现在到第几步、叫什么 */
   function headline(now) {
-    const F = st.view === 'final' ? st.final : null, full = !st.given;
+    const F = st.view === 'final' ? st.final : null, full = st.locate;
     if (F) {
       const e = now - F.t0, s = F.steps.filter(x => e >= x[2]).pop() || F.steps[0];
       const txt = s[0] === 'mirror' ? t('fx.hMirror') : s[0] === 'parhelic' ? t('fx.hParhelic') : t('fx.hLock', { h: F.zen.h.toFixed(1), how: t('fx.how.' + F.zen.how.rho) }) + (F.zen.conf < 0.7 ? t('fx.unsure') : '');

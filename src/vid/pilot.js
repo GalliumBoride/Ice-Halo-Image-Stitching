@@ -25,6 +25,8 @@ import { NOMINAL, calibPairs, calibrate, rescale } from './calib.js';
 import { fovShortDeg, chainOf, retryPairs, longPairs, assemble, accepted, revisitPairs, sunPairs, consistentLoops, loopScale } from './plan.js';
 import { solvePoses, components } from './graph.js';
 import { parhelicUnary } from './parhelic.js';
+import { matchSunGroup, refineWithArcs } from './arcfit.js';
+import { recoverOffsets } from './offset.js';
 import { I3, mul, tr, angleDeg } from './rot.js';
 import { whiteLevel, blobThreshold, brightBlobs, findSun, sunCandidates, haloScore, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE, rayFn, ringLens, ringUnary } from './anchor.js';
 
@@ -71,10 +73,13 @@ async function pickSuns(B, cam, w, h, blobs, shots, suns, viz) {
     // 太阳 = 这一圈晕的圆心附近的那个亮斑 (同一圈里有几个候选时, 取离圆心最近的)
     let k = 0;
     if (byHalo) { k = g1.ids[0]; for (const i of g1.ids) if (ang(L[i].S, g1.c) < ang(L[k].S, g1.c)) k = i; }
+    const group = !byHalo && L.length >= 3 ? matchSunGroup(L, Zp, qs) : null;
+    if (group) k = group.sun;
     const alive = qs.map((_, i) => !byHalo || !g1.ids.includes(i) || i === k);
     out.set(c, L[k]);
     pick.set(c, { pick: k, byHalo, scores: qs.map((q, i) => ({ n22: q.r22.n, of22: q.r22.of, n46: q.r46.n, of46: q.r46.of, score: q.score, frames: L[i].frames, blob: L[i].score, off: Math.acos(Math.max(-1, Math.min(1, L[i].S[0] * L[0].S[0] + L[i].S[1] * L[0].S[1] + L[i].S[2] * L[0].S[2]))) / D2R, th22: q.r22.th, ringOff: q.r22.off, same: !alive[i] })) });
-    viz({ t: 'sunPick', comp: c, pick: k, byHalo, same: alive.map(x => !x) });
+    if (group) pick.get(c).landmarks = group;
+    viz({ t: 'sunPick', comp: c, pick: k, byHalo, apex: group?.apex, same: alive.map(x => !x) });
   }
   return { suns: out, pick };
 }
@@ -100,7 +105,9 @@ export async function registerAll(B, cam, seeds) {
   if (!B.live()) return null;
   long.forEach((l, i) => { l.res = lr[i]; });
   const A = assemble(n, adj, long, fovS);
-  return { adj, long, fovS, links: A.links, cuts: A.cuts };
+  const offsets = A.cuts.length ? await recoverOffsets(B, cam, adj, A) : [];
+  if (!B.live()) return null;
+  return { adj, long, fovS, links: A.links, cuts: A.cuts, offsets };
 }
 
 /**
@@ -156,7 +163,7 @@ const loopLinks = loops => loops.map(l => ({ a: l.a, b: l.b, R: l.res.R, sigma: 
  *   phc: { frames, pts } | null (幻日环的逐帧高度约束), h (太阳高度; 没有任何镜头找到太阳 = null), conf
  * }
  */
-export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false, ring = true, halo = true } = {}) {
+export async function autoAlign(B, { given = null, hFixed = null, lenses, locate = true, keepSky = false, ring = true, halo = true, arcTable = null } = {}) {
   const n = B.n, w = B.w, h = B.h, viz = e => { if (B.viz) B.viz(e); };
   // 亮斑 (太阳的候选)
   const skip = B.skip || null;
@@ -264,7 +271,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
   shots = solveShots(n, links);
   viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
   let ringPose = null, sunPick = null;
-  const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, sunPick, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
+  const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, sunPick, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, offsets: reg.offsets, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
   if (!locate) return { ...base(), phc: null, shots: [], h: null, conf: 0 };
 
   // 太阳: 先按亮斑 (各帧一致看到的过曝圆斑), 候选不止一个时再看谁身边有一整圈晕
@@ -342,6 +349,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
       viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
     }
   }
+  const locateZenith = (M, prior, fixed) => refineWithArcs(M, prior, solveZenith(M, prior, { hFixed: fixed }), arcTable, fixed);
   const out = [];
   for (const s of pre) {
     const { c, sun, idx, prior, rc } = s;
@@ -356,7 +364,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     viz({ t: 'ring', comp: c, ring: ring2 });
     const hq = haloScore(M);
     viz({ t: 'sunHalo', comp: c, q: hq });
-    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null, halo: { n22: hq.r22.n, of22: hq.r22.of, n46: hq.r46.n, of46: hq.r46.of } }, ring: ring2, prior, M, zen: solveZenith(M, prior, { hFixed }), cover: M.cover });
+    out.push({ comp: c, frames: idx.length, sun: { S: sun.S, frames: sun.frames, score: sun.score, shift: rc ? rc.shift : null, ringRadius: rc ? rc.radius : null, halo: { n22: hq.r22.n, of22: hq.r22.of, n46: hq.r46.n, of46: hq.r46.of } }, ring: ring2, prior, M, zen: locateZenith(M, prior, hFixed), cover: M.cover });
     viz({ t: 'zenith', comp: c, zen: out[out.length - 1].zen });
   }
   // 多个镜头: 太阳高度以最有把握的那个为准, 其余的只定朝向
@@ -365,7 +373,7 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
     const best = out.slice().sort((a, b) => b.zen.conf - a.zen.conf || b.frames - a.frames)[0];
     if (hSun == null) hSun = best.zen.h;
     conf = best.zen.conf;
-    for (const s of out) if (s !== best && Math.abs(s.zen.h - hSun) > 0.05) s.zen = solveZenith(s.M, s.prior, { hFixed: hSun });
+    for (const s of out) if (s !== best && Math.abs(s.zen.h - hSun) > 0.05) s.zen = locateZenith(s.M, s.prior, hSun);
   }
   for (const s of out) { s.W = worldFrom(s.sun.S, s.zen.Z); if (!keepSky) delete s.M; }
   // 回到原图核对幻日环：只有能追踪到连续亮弧的镜头才重解。保留 22° 晕的约束，

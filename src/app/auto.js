@@ -11,7 +11,7 @@
 //                       sunFixed(组) → 别的照片已经定下的太阳高度或 null, setSun(度),
 //                       fx (可缺) = 分析过程的画面 (scanfx.js), land(照片[]) (可缺) = 刚放上的照片依次出现 }
 
-import { basis, camFromBasis, LENS } from './geom.js';
+import { basis, camFromBasis, LENS, scaleOfFov } from './geom.js';
 import { cameraRecord, recordRegistration } from './project.js';
 import { staticMask } from '../vid/feat.js';
 import { solvePoses } from '../vid/graph.js';
@@ -164,7 +164,11 @@ export function createAuto(api) {
    */
   async function analyse(g, given) {
     const run = ++g.run, N = g.n, live = () => g.run === run;
-    g.state = 'running'; g.progress = 0; g.stage = given ? 'adj' : 'coarse'; g.links = null; g.auto = null;
+    // 手动锚帧同时给出方向和镜头。只指定视场时仍需自动找太阳和天顶。
+    const fov = g.video?.selection?.fixedFovDeg;
+    const cam = given || (fov ? { lens: 'linear', scale: scaleOfFov('linear', fov) } : null);
+    const smallCam = cam && { lens: cam.lens, scale: cam.scale * g.kf };
+    g.state = 'running'; g.progress = 0; g.stage = cam ? 'adj' : 'coarse'; g.links = null; g.auto = null;
     if (g.video) g.video.state = 'running';
     api.refresh();
     await new Promise(r => setTimeout(r, 30));
@@ -178,14 +182,13 @@ export function createAuto(api) {
     if (g.fixed > 0 && !g.erased) { g.erased = true; for (const P of g.photos) if (alive(P)) api.eraseFixed(P, skip, g); }
     g.workers = Array.from({ length: Math.min(POOL, Math.max(1, N - 1)) }, newWorker);
     for (const w of g.workers) w.postMessage({ t: 'init', w: g.w, h: g.h, skip });
-    if (fx) fx.begin(g, { given: given ? { lens: given.lens, scale: given.scale * g.kf } : null, skip, workers: g.workers.length });
+    if (fx) fx.begin(g, { given: smallCam, locate: !given, skip, workers: g.workers.length });
     g.hFixed = given ? null : api.sunFixed(g);
-    // 小图上的镜头: scale × kf
-    const res = await autoAlign(backend(g, run, skip), given ? { given: { lens: given.lens, scale: given.scale * g.kf }, locate: false } : { hFixed: g.hFixed });
+    const res = await autoAlign(backend(g, run, skip), { given: smallCam, locate: !given, hFixed: g.hFixed, arcTable: api.arcTable });
     if (!res || !live()) { if (fx) fx.end(g); return false; }
     stop(g); g.run = run;
     g.cam = given ? { lens: given.lens, scale: given.scale } : { lens: res.cam.lens, scale: res.cam.scale / g.kf };
-    g.links = res.links; g.cuts = res.cuts; g.comp = res.comp; g.fovS = res.fovS;
+    g.links = res.links; g.cuts = res.cuts; g.offsets = res.offsets; g.comp = res.comp; g.fovS = res.fovS;
     g.auto = given ? null : res;
     // 结果已经有了: 画面上把认出的太阳、对称轴、幻日环过一遍 (两三秒; 点「跳过」直接出结果)
     if (fx) {
@@ -254,9 +257,10 @@ export function createAuto(api) {
     const tail = (r.left ? ' ' + t('auto.partial', { m: r.left }) : '') + (fresh && g.fixed > 0 ? ' ' + t('auto.erased') : '');
     if (fresh && g.auto && r.auto && !r.anchors) {
       // 全自动定到天上: 说清楚依据是什么、有多大把握
-      const best = g.auto.shots.slice().sort((a, b) => b.zen.conf - a.zen.conf)[0], how = best.zen.how;
+      const best = g.auto.shots.slice().sort((a, b) => b.zen.conf - a.zen.conf || b.frames - a.frames)[0], how = best.zen.how;
       const by = how.rho === 'parhelic' ? (best.zen.conf < 0.7 ? 'auto.byParhelicUnsure' : 'auto.byParhelic') : how.rho === 'mirror' ? 'auto.byMirror' : 'auto.byLevel';
-      api.toast(t('auto.full', { n: r.placed || r.moved, h: g.auto.h.toFixed(1), fov: fovText(g.cam) }) + ' ' + t(by) + ' ' + t('auto.fixHint') + tail, 20000);
+      const source = how.rho === 'arcs' ? t('auto.byArcs', { arcs: best.zen.detail.arcFit.arcs.map(a => t('a.' + a.id)).join(' · ') }) : t(by);
+      api.toast(t('auto.full', { n: r.placed || r.moved, h: g.auto.h.toFixed(1), fov: fovText(g.cam) }) + ' ' + source + ' ' + t('auto.fixHint') + tail, 20000);
     } else if (!r.placed && !r.moved) api.toast(fresh && g.auto ? t('auto.noSun', { fov: fovText(g.cam) }) : t('auto.none'), 14000);
     else api.toast((r.placed ? t('auto.done', { n: r.placed }) : t('auto.redone', { n: r.moved })) + tail, r.left ? 14000 : 7000);
     api.refresh();

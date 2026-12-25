@@ -364,6 +364,10 @@ input[type="range"] { flex: 1; min-width: 40px; height: 18px; margin: 0; accent-
 #vidEl { width: 100%; max-height: 56vh; border-radius: 12px; background: #000; display: block; }
 .vid-right .field > label { width: 104px; }
 .vid-right input.mono { flex: 1; }
+#vidOptions { border-top: 1px solid var(--line); padding-top: 8px; font-size: 13px; }
+#vidOptions summary { cursor: pointer; color: var(--ink-2); }
+#vidOptions > :not(summary) { margin-top: 8px; }
+#vidOptionsValue { margin-left: 8px; }
 .vid-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
 .vid-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .vid-progress b { flex: 1; height: 6px; border-radius: 3px; background: var(--sunk); overflow: hidden; border: 1px solid var(--line); }

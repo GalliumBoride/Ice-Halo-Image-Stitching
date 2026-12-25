@@ -68,7 +68,7 @@ export function recordRegistration(g) {
   if (!v) return;
   const counts = {};
   for (const l of g.links) counts[l.kind] = (counts[l.kind] || 0) + 1;
-  v.registration = { lens: g.cam.lens, scale: g.cam.scale, links: counts, cutsAfter: g.cuts, fixedFraction: g.fixed };
+  v.registration = { lens: g.cam.lens, scale: g.cam.scale, links: counts, cutsAfter: g.cuts, pixelOffsets: g.offsets, fixedFraction: g.fixed };
   for (const p of g.photos) if (p.frame) p.frame.component = g.comp[p.vk];
   // 手动改视场会重新配准，仍保留第一次全自动估计及当时的分段。
   const a = g.auto;

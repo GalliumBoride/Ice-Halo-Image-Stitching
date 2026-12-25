@@ -34,6 +34,8 @@ export function createVideoTool(api) {
     return out;
   }
   const autoOn = () => $('vidAuto').checked;
+  const dense = () => autoOn() && $('vidDense').checked;
+  const fixedFov = () => autoOn() && $('vidFov').validity.valid ? $('vidFov').valueAsNumber || null : null;
   /**
    * 自动对齐时小图怎么取: 每两张要拼的帧之间均匀插 m − 1 张 (间隔约 A_STEP 秒), 所以第 i 张要拼的帧 = 第 i·m 张小图.
    * 小图 = 整帧等比缩到长边 ≤ 640 后居中裁到 8 的整数倍 (金字塔每级正好减半); kf = 裁完的长边 / 没裁的长边 (换算焦距用).
@@ -42,7 +44,7 @@ export function createVideoTool(api) {
     const n = ts.length;
     if (n < 2 || !vid.videoWidth) return null;
     // 十秒左右就扫完一圈的短片，隔 0.25 s 可能已转过半个短边。加密跟踪帧，保留用户选定的成片间隔。
-    const step = Math.max(A_STEP / 2, Math.min(A_STEP, (ts[n - 1] - ts[0]) / 64));
+    const step = Math.max(A_STEP / 2, Math.min(A_STEP, (ts[n - 1] - ts[0]) / 64)) / (dense() ? 2 : 1);
     const m = Math.max(1, Math.min(Math.ceil((ts[1] - ts[0]) / step - 1e-9), Math.floor((A_MAX - 1) / (n - 1))));
     const all = [];
     for (let i = 0; i < n - 1; i++) for (let j = 0; j < m; j++) all.push(ts[i] + (ts[i + 1] - ts[i]) * j / m);
@@ -56,6 +58,8 @@ export function createVideoTool(api) {
     const n = times().length, has = !!file && Number.isFinite(vid.duration);
     drop.hidden = !!file; vid.hidden = !file;
     const ap = has && autoOn() ? autoPlan() : null;
+    $('vidOptions').hidden = !autoOn();
+    $('vidOptionsValue').textContent = [fixedFov() && fixedFov() + '°', dense() && t('vid.denseOn')].filter(Boolean).join(' · ');
     $('vidCount').textContent = has ? t('vid.count', { n }) : '';
     $('vidAutoNote').textContent = ap ? t('vid.autoCount', { m: ap.all.length - n }) : t('vid.autoNote');
     $('vidNameEg').textContent = has ? t('vid.nameEg', { name: nameOf(times()[0] || 0, 0) }) : '';
@@ -68,6 +72,7 @@ export function createVideoTool(api) {
     if (!f || busy) return;
     if (url) URL.revokeObjectURL(url);
     file = f; url = URL.createObjectURL(f);
+    $('vidFov').value = ''; $('vidDense').checked = false;
     $('vidPrefix').value = f.name.replace(/\.[^.]+$/, '');
     $('vidNote').textContent = '';
     vid.src = url;
@@ -158,13 +163,16 @@ export function createVideoTool(api) {
   }
 
   async function addToStitching() {
+    if (autoOn() && !$('vidFov').validity.valid) {
+      $('vidOptions').open = true; $('vidFov').reportValidity(); return;
+    }
     const range = selection(), ts = times(range), n = ts.length;
     if (n > MAX_ADD) { $('vidNote').textContent = t('vid.tooMany', { n, max: MAX_ADD }); return; }
     const files = [], frames = [], small = autoOn() ? autoPlan(ts) : null;
     const video = {
       id: 'v-' + Date.now().toString(36), name: file.name, sizeBytes: file.size,
       width: vid.videoWidth, height: vid.videoHeight, durationSec: vid.duration,
-      selection: { ...range, prefix: base(), format: fmt, autoRequested: autoOn(), planned: n },
+      selection: { ...range, prefix: base(), format: fmt, autoRequested: autoOn(), fixedFovDeg: fixedFov(), denseTracking: dense(), planned: n },
       state: autoOn() ? 'idle' : 'disabled',
     };
     const ok = await extract((blob, name, index, mediaTimeSec) => {
@@ -205,7 +213,7 @@ export function createVideoTool(api) {
   // ---- 事件
   $('btnVidPick').addEventListener('click', () => $('fileVideo').click());
   $('fileVideo').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; });
-  for (const id of ['vidFrom', 'vidTo', 'vidEvery', 'vidPrefix']) $(id).addEventListener('input', sync);
+  for (const id of ['vidFrom', 'vidTo', 'vidEvery', 'vidPrefix', 'vidFov', 'vidDense']) $(id).addEventListener('input', sync);
   $('vidAuto').addEventListener('change', sync);
   $('vidFromNow').addEventListener('click', () => { $('vidFrom').value = vid.currentTime.toFixed(2); sync(); });
   $('vidToNow').addEventListener('click', () => { $('vidTo').value = vid.currentTime.toFixed(2); sync(); });

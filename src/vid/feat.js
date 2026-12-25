@@ -97,7 +97,7 @@ export function halve(rgb, w, h) {
   return { rgb: out, w: W, h: H };
 }
 /** 掩膜 (1 = 不要) 缩一半: 2×2 里有一个不要就不要 */
-function halveMask(m, w, h) {
+export function halveMask(m, w, h) {
   const W = w >> 1, H = h >> 1, out = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = 2 * y * w + 2 * x; out[y * W + x] = m[i] | m[i + 1] | m[i + w] | m[i + w + 1]; }
   return out;

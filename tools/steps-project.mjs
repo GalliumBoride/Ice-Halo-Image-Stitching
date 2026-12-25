@@ -142,6 +142,25 @@ export default async function (t) {
   assert.equal(partial.photos[0].sky, null);
   assert.equal(await t.ev('s.photos[1].vAnchor'), true);
   console.log('ok restoring a mix of unplaced frames and manual anchors');
+  await t.ev(`removeAll(); st.video.open(); s.sun.alt = 14; s.sun.locked = true;
+    el('vidFov').value = 180; extract('auto', true);`);
+  assert.equal(await t.ev("!st.video.busy && !el('vidFov').validity.valid && el('vidOptions').open"), true);
+  await t.ev("el('vidFov').value = 56; el('vidDense').checked = true; extract('auto', true)");
+  await wait('s.photos.length === 3 && !st.auto.running()');
+  const dense = await t.ev('save()'), dv = dense.videos[0];
+  assert.equal(dv.state, 'done');
+  assert.equal(dv.selection.fixedFovDeg, 56);
+  assert.equal(dv.selection.denseTracking, true);
+  assert.ok(dv.tracking.timesSec.length > v.tracking.timesSec.length);
+  assert.equal(dv.automatic.fixedSunAlt, 14);
+  assert.equal(dv.automatic.calibration, null);
+  assert.ok(Math.abs(dv.registration.scale - Math.tan(28 * Math.PI / 180)) < 1e-8);
+  assert.deepEqual(dense.photos.map(p => p.frame.timeSec), automatic.photos.map(p => p.frame.timeSec));
+  for (const p of dense.photos) {
+    assert.equal(dv.tracking.timesSec[p.frame.trackingIndex], p.frame.timeSec);
+    assert.ok(Math.abs(p.fov - 56) < 1e-6);
+  }
+  console.log('ok fixed video FOV, locked sun and extra tracking frames');
   assert.equal(t.logs.filter(l => l.startsWith('EXC ')).length, 0);
   console.log('all browser project checks passed');
 }
