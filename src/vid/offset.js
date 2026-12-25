@@ -3,13 +3,13 @@ import { halve, halveMask, prepLevel } from './feat.js';
 import { exp, mul, tr, angleDeg } from './rot.js';
 import { ncc, refine } from './register.js';
 
-export function offsetLevel(rgb, w, h, skip) {
+export function offsetLevel(rgb, w, h, skip, broad = false) {
   while (Math.max(w, h) > 180) {
     const next = halve(rgb, w, h);
     if (skip) skip = halveMask(skip, w, h);
     ({ rgb, w, h } = next);
   }
-  return prepLevel(rgb, w, h, 1, 6, skip);
+  return broad ? prepLevel(rgb, w, h, 3.5, 16, skip) : prepLevel(rgb, w, h, 1, 6, skip);
 }
 
 function translation(A, B, dx, dy, step) {
@@ -88,7 +88,51 @@ export async function recoverOffsets(B, cam, adj, graph) {
   }
   const repaired = new Set(offsets.filter(o => o.accepted).map(o => o.a));
   graph.cuts = graph.cuts.filter(i => !repaired.has(i));
+  // 在第一轮全部结束后，已补回的边也能作为邻帧。两边必须各有一条实际匹配，禁止连续猜测。
+  const sides = new Map(graph.links.filter(l => l.b === l.a + 1).map(l => [l.a, l.R]));
+  for (const a of graph.cuts) {
+    const left = sides.get(a - 1), right = sides.get(a + 1);
+    if (!left || !right) continue;
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!B.live()) return [];
+    cache.clear();
+    const attempt = bridge(B, cam, a, left, right, level);
+    const o = offsets.find(x => x.a === a);
+    if (o) Object.assign(o, attempt.info);
+    else offsets.push(attempt.info);
+    if (!attempt.link) continue;
+    graph.links.push(attempt.link);
+    repaired.add(a);
+  }
+  graph.cuts = graph.cuts.filter(i => !repaired.has(i));
   return offsets;
+}
+
+// 一段平滑的晕弧常被压缩噪声淹没。放宽带通尺度寻找亮带和色差，再回到细尺度、前后帧双向复核。
+function bridge(B, cam, a, left, right, level) {
+  const b = a + 1, broad = i => offsetLevel(B.rgb(i), B.w, B.h, B.skip, true);
+  const A = broad(a), Z = broad(b), p = pixelOffset(A, Z, cam);
+  const info = { a, b, dx: p.dx * B.w / A.w, dy: p.dy * B.h / A.h, corr: p.corr, method: 'window', accepted: false };
+  if (p.corr < 0.62 || p.overlap < 0.4) return { info };
+  const r = refine(A, Z, cam, p.R, 2, 0.02, 1e-4);
+  const R = r.R;
+  Object.assign(info, { c1: r.c1, c2: r.c2, overlap: r.ov });
+  if (r.c1 < 0.84 || r.c2 < 0.76 || r.ov < 0.48) return { info };
+  const reverse = refine(Z, A, cam, pixelOffset(Z, A, cam).R, 2, 0.02, 1e-4);
+  info.cycleDeg = angleDeg(mul(reverse.R, R));
+  if (info.cycleDeg > 1.75 || reverse.c1 < 0.8 || angleDeg(R) > 3 + 1.6 * Math.max(angleDeg(left), angleDeg(right))) return { info };
+  const cross = (U, V, R, i, j) => {
+    const [, c1, c2, overlap] = ncc(U, V, cam, R, 1);
+    const [, fine, color] = ncc(level(i), level(j), cam, R, 1);
+    return { a: i, b: j, c1, c2, overlap, fine, color };
+  };
+  const checks = [cross(broad(a - 1), Z, mul(R, left), a - 1, b), cross(A, broad(b + 1), mul(right, R), a, b + 1)];
+  const [, fine, color] = ncc(level(a), level(b), cam, R, 1);
+  Object.assign(info, { fine, color, checks });
+  if (fine < 0.54 || color < 0.48 ||
+      !checks.every(c => c.c1 >= 0.67 && c.c2 >= 0.55 && c.overlap >= 0.34 && c.fine >= 0.45 && c.color >= 0.4)) return { info };
+  info.accepted = true;
+  return { info, link: { a, b, R, sigma: 0.55 * Math.PI / 180, kind: 'offset' } };
 }
 
 // ncc 的输出使用共享缓冲区。把亮度、色度和有效重叠折成一个数后再做下一次比较。

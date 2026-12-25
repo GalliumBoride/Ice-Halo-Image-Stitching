@@ -501,7 +501,7 @@ function applySaved(P) {
     } else {
       const v = videos.get(P.frame.videoId), old = videos.get(sv.frame.videoId);
       P.frame.component = sv.frame.component; P.frame.autoComponent = sv.frame.autoComponent;
-      v.registration = old.registration; v.automatic = old.automatic;
+      v.registration = old.registration; v.automatic = old.automatic; v.reanalysis = old.reanalysis;
     }
   }
   P.observation = typeof sv.observation === 'string' ? sv.observation.slice(0, 500) : undefined;
@@ -523,8 +523,11 @@ function applySaved(P) {
   return true;
 }
 
+const batches = new WeakMap();
 function afterAdd(newOnes) {
   if (!newOnes.length) return;
+  const batch = {};
+  for (const p of newOnes) if (!p.frame) batches.set(p, batch);
   let restored = 0;
   for (const P of newOnes) { if (applySaved(P)) restored++; S.photos.push(P); }
   // 太阳高度: 第一张带时间和 GPS 的照片可以直接算出来
@@ -570,16 +573,19 @@ async function addVideoFrames(files, video, frames, grp) {
   videos.set(video.id, video);
   const photos = await addFiles(files, frames);
   if (!photos.length) { videos.delete(video.id); return; }
-  if (photos.every(p => p.placed)) { video.state = 'restored'; return; }
+  const restored = photos.every(p => p.placed);
+  if (restored) video.state = 'restored';
   if (video.selection.fixedFovDeg) for (const p of photos) if (!p.touched) {
     p.lens = 'linear'; p.scale = scaleOfFov(p.lens, video.selection.fixedFovDeg); p.fovSrc = 'set';
   }
   if (!grp || photos.length < 2 || !auto) return;
   const g = auto.addGroup({ ...grp, video, photos, ks: photos.map(p => p.frame.trackingIndex) });
+  if (restored) { refresh(); return; }
   const first = S.photos.indexOf(photos.find(p => !p.placed));
   if (S.mode === 'align' && first >= 0) { S.cur = first; S.zoom = 1; S.panX = S.panY = 0; }
   // 整组都来自保存过的解时，保留用户留下的待对齐帧。下次放置锚帧才重新配准。
-  if (video.registration && photos.every(p => p.touched)) { video.state = 'restored'; return; }
+  if (video.registration && photos.every(p => p.touched)) { video.state = 'restored'; refresh(); return; }
+  if (!video.selection.autoRequested) { refresh(); return; }
   // 全自动: 不用先对一帧. 帧太少 (起不来) 才退回「对好一帧, 其余跟上」
   if (auto.start(g)) { if (!(fx && fx.on)) toast(t('auto.startFull', { n: photos.length }), 9000); }      // 开着「分析过程」时画面上自己会说在做什么
   else toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
@@ -625,7 +631,7 @@ function place() {
   // 视频里的帧: 这一帧当锚点, 同组其余的帧自动对齐 (提示和切到全景都由 auto 管)
   if (P.vg && auto.onPlaced(P)) { scheduleGains(); save(); refresh(); return; }
   // 同一台相机、同样焦距的其它照片: 用这张校准过的视场
-  for (const q of S.photos) if (q !== P && !q.placed && !q.touched && q.w === P.w && q.h === P.h && q.f35 === P.f35) { q.lens = P.lens; q.scale = P.scale; if (q.fovSrc === 'guess') q.fovSrc = 'set'; }
+  for (const q of S.photos) if (q !== P && !q.placed && !q.touched && q.vg === P.vg && q.w === P.w && q.h === P.h && q.f35 === P.f35) { q.lens = P.lens; q.scale = P.scale; if (q.fovSrc === 'guess') q.fovSrc = 'set'; }
   const n = S.photos.length, order = S.photos.map((_, i) => (S.cur + 1 + i) % n), next = order.find(i => !S.photos[i].placed);
   scheduleGains();
   if (next !== undefined) {
@@ -1241,12 +1247,108 @@ function hintHTML() {
   if (S.tool !== 'move') return K('k.drag', S.tool === 'erase' ? 'hint.erase' : 'hint.restore') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.zoom') + K('k.lwheel', 'hint.viewFov') + K('k.space', 'hint.pan');
   return K('k.drag', 'hint.dragView') + K('k.rdrag', 'hint.roll') + K('k.wheel', 'hint.zoom') + K('k.lwheel', 'hint.viewFov') + K('k.space', 'hint.pan');
 }
+// 普通照片只尝试同一批、同尺寸和同镜头的候选，绝不把其他视频或此前的项目混进来。
+const marked = p => p.placed && ['manual', 'anchor'].includes(p.placement?.method);
+function stillBatch(P) {
+  const batch = P && batches.get(P);
+  if (!batch || P.vg || P.frame) return [];
+  const group = S.photos.filter(p => batches.get(p) === batch && !p.frame && !p.vg && p.keep &&
+    p.ow === P.ow && p.oh === P.oh && p.f35 === P.f35 && p.lens === P.lens &&
+    Math.abs(p.scale / P.scale - 1) < 0.015);
+  return group.length > 1 && group.some(marked) ? group : [];
+}
+
+let preparing = false;
+async function refineSelection() {
+  const P = cur();
+  if (preparing || auto.running() || !P) return;
+  if (P.vg) { auto.refine(P); return; }
+  const photos = stillBatch(P);
+  if (!photos.length) return;
+  preparing = true;
+  const cv = document.createElement('canvas'), rgb = [];
+  const ratio = Math.min(1, 640 / Math.max(P.w, P.h), Math.sqrt(150e6 / (3 * photos.length * P.w * P.h)));
+  const fw = P.w * ratio, fh = P.h * ratio;
+  const w = cv.width = Math.max(8, 8 * Math.floor(fw / 8)), h = cv.height = Math.max(8, 8 * Math.floor(fh / 8));
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  try {
+    for (const p of photos) {
+      setStatus(t('status.loading', { i: rgb.length + 1, n: photos.length }));
+      const src = p.keep instanceof Blob ? await createImageBitmap(p.keep) : p.keep;
+      try { ctx.drawImage(src, (w - fw) / 2, (h - fh) / 2, fw, fh); }
+      finally { if (src !== p.keep) src.close(); }
+      const { data } = ctx.getImageData(0, 0, w, h), img = new Uint8Array(3 * w * h);
+      for (let i = 0, j = 0; i < data.length; i += 4) { img[j++] = data[i]; img[j++] = data[i + 1]; img[j++] = data[i + 2]; }
+      rgb.push(img);
+    }
+    const current = stillBatch(P);
+    if (auto.running() || current.length !== photos.length || current.some((p, i) => photos[i] !== p)) return;
+    auto.addGroup({ photos, ks: photos.map((_, i) => i), w, h, fw, fh, kf: Math.max(w, h) / Math.max(fw, fh), rgb, stills: true });
+    auto.refine(P);
+  } catch (e) {
+    console.error(e); toast(t('auto.stillFailed'));
+  } finally {
+    cv.width = cv.height = 0; preparing = false; setStatus(null);
+  }
+}
+
+// 切到全景后，仍可以从缩略图上方复核手动标注和断点。
+function syncVideoReview(P, run) {
+  const g = P?.vg, box = $('videoReview');
+  if (!P || run || preparing) { hid(box, true); return; }
+  const reg = g?.video?.registration;
+  const present = g && new Set(S.photos);
+  const photos = g ? g.photos.filter(p => present.has(p)) : stillBatch(P);
+  const marks = photos.filter(marked);
+  const conflicts = marks.filter(p => p.placement?.fit?.outlier);
+  const can = marks.length > 0 && (!g || auto.canRefine(P));
+  hid(box, !can && !reg && g?.video?.selection?.autoRequested !== false);
+  if (box.hidden) return;
+  const parts = [];
+  if (!g) parts.push(t('auto.stillGroup', { n: photos.length }));
+  attr($('btnRefine'), 'title', t(g ? 'auto.refineHint' : 'auto.stillHint'));
+  if (reg) {
+    parts.push(t('auto.summary', { n: photos.filter(p => p.placed).length, total: photos.length }));
+    const bridged = reg.pixelOffsets?.filter(o => o.accepted).length;
+    if (bridged) parts.push(t('auto.bridged', { n: bridged }));
+    if (reg.cutsAfter?.length) parts.push(t('auto.cuts', { n: reg.cutsAfter.length }));
+  }
+  if (marks.length) parts.push(t('auto.marks', { n: marks.length }));
+  if (can && !marks.some(p => p.placement?.fit)) parts.push(t('auto.soft'));
+  if (!parts.length) parts.push(t('auto.addMark'));
+  // 优先复核标注和未对齐的帧。全部放好后可跳到接回断点附近的选帧。
+  let check = conflicts[0] || (reg && photos.find(p => !p.placed));
+  let jump = conflicts.length ? t('auto.check') : t('auto.remaining');
+  const repair = reg?.pixelOffsets?.find(o => o.sweep?.accepted) ||
+    reg?.pixelOffsets?.find(o => o.accepted && o.method === 'window');
+  if (!check && repair && !can) {
+    const time = g.video.tracking?.timesSec?.[repair.a];
+    if (Number.isFinite(time)) {
+      check = photos.reduce((best, p) => Math.abs(p.frame.timeSec - time) < Math.abs(best.frame.timeSec - time) ? p : best);
+      jump = t('auto.jump', { sec: check.frame.timeSec.toFixed(2) });
+    }
+  }
+  const fit = P.placement?.fit;
+  if (fit && Number.isFinite(fit.residualDeg)) parts.push(t('auto.residual', { d: fit.residualDeg.toFixed(2) }));
+  txt($('reviewSummary'), parts.join(' · '));
+  hid($('btnRefine'), !can);
+  hid($('reviewJump'), !check);
+  if (check) {
+    txt($('reviewJump'), jump);
+    $('reviewJump').onclick = () => {
+      if (S.mode !== 'align') setMode('align');
+      selectPhoto(S.photos.indexOf(check));
+    };
+  } else $('reviewJump').onclick = null;
+}
+
 function syncUI() {
   const P = cur(), n = S.photos.length, nPlaced = placedList().length, G = S.guides, align = S.mode === 'align';
   // 顶栏
   const run = auto.running(), busy = !!statusMsg || arcBusy || !!run;
   cls($('status'), 'busy', busy);
-  txt($('statusText'), statusMsg || (run ? t('auto.status') : arcBusy ? t('status.arcs') : t('status.ready')));
+  txt($('statusText'), statusMsg || (run ? t(run.stills ? 'auto.photoStatus' : 'auto.status') : arcBusy ? t('status.arcs') : t('status.ready')));
   hid($('autoBar'), !run);
   if (run) {
     txt($('autoCancel'), t(run.stage === 'show' ? 'auto.skip' : 'auto.cancel'));
@@ -1327,6 +1429,7 @@ function syncUI() {
     attr($('btnPickSun'), 'aria-pressed', String(S.pickSun));
   }
   hid($('btnUnplace2'), !(P && P.placed));
+  syncVideoReview(P, run);
   for (const b of $('moveSeg').children) cls(b, 'on', b.dataset.v === S.moveMode);
   // ④ 全景
   const V = S.view, lensNames = tMap('s3.lensNames');
@@ -1482,6 +1585,7 @@ function bind() {
     if (cur()) { cur().observation = e.target.value; cache.delete(e.target); save(); }
   });
   $('autoCancel').addEventListener('click', () => auto.cancel());
+  $('btnRefine').addEventListener('click', refineSelection);
   $('autoFx').addEventListener('click', () => { if (fx) fx.toggle(); refresh(); });
   $('btnUnplace').addEventListener('click', unplace);
   $('btnUnplace2').addEventListener('click', unplace);
@@ -1599,7 +1703,7 @@ if (R.ok) {
   R.onRestore = () => { reuploadAll(); };
 }
 // 分析过程的画面 (视频自动对齐时盖在舞台上); #nofx = 不要 (测试用)
-const fx = FLAGS.has('nofx') ? null : createScanFx({ canvas: $('fx'), t, storeKey: STORE_FX, onChange: vis => { cls(plot, 'fx-on', vis); if (vis) { clearTimeout(toastTimer); $('toast').hidden = true; } refresh(); } });
+const fx = FLAGS.has('nofx') ? null : createScanFx({ canvas: $('fx'), t, arcTable: baked, storeKey: STORE_FX, onChange: vis => { cls(plot, 'fx-on', vis); if (vis) { clearTimeout(toastTimer); $('toast').hidden = true; } refresh(); } });
 const auto = createAuto({
   S, t, toast, refresh, save, setMode, scheduleGains, eraseFixed, fx, land,
   arcTable: baked,

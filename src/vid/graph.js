@@ -1,5 +1,6 @@
 // 视频自动对齐 — 把帧间配准接成每一帧的朝向.
-//   未知数 = 每帧的朝向 C_i (世界 → 相机, 相机坐标 = 右 / 上 / 前);  约束 = 配准 C_b ≈ R·C_a;  锚点 = 用户亲手对好的帧 (固定不动).
+//   未知数 = 每帧的朝向 C_i (世界 → 相机, 相机坐标 = 右 / 上 / 前);  约束 = 配准 C_b ≈ R·C_a.
+//   anchors 固定局部坐标系；手动标注用 prior.targets 软约束。
 //   先从锚点沿配准一帧帧带过去当初值, 再整体最小二乘 (稳健损失: 个别配错的不会拖歪全局).
 // 无 DOM, 浏览器 / Worker / Node 共用.
 
@@ -35,6 +36,7 @@ function solveBanded(band, b, n, k) {
  * unary: [{ k, v, S, ang, sigma }] — 第 k 帧里相机坐标方向 v 上的那个点, 在世界里离方向 S 的角距应当是 ang (弧度).
  *   (22° 晕的内缘点: 离太阳 21.7°. 这种约束只管「晕套不套得上」, 绕太阳转多少仍由帧间配准定.)
  * prior: { C, sigma } 上一轮朝向及允许的变化量 (弧度)。用作初值与软约束，不会替代用户固定的帧。
+ *   指定 prior.targets: [{ k, C, sigma }] 时，prior.C 只作初值，约束来自 targets（同帧可有多条）。
  * 返回 { C: 每帧的朝向或 null (接不到任何锚点), comp: 连通块编号, resid: 每条约束解完后的偏差 (度), iters }
  */
 export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary = null, prior = null } = {}) {
@@ -60,9 +62,11 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary 
   for (let i = 0; i < n; i++) if (C[i] && !anchors.has(i) && anchored.has(comp[i])) id[i] = nf++;
   const use = links.filter(l => C[l.a] && C[l.b] && (id[l.a] >= 0 || id[l.b] >= 0));
   const un = (unary || []).filter(u => C[u.k] && id[u.k] >= 0);
+  const targets = prior ? (prior.targets || prior.C.flatMap((Ci, k) => Ci ? [{ k, C: Ci, sigma: prior.sigma }] : []))
+    .filter(t => id[t.k] >= 0) : [];
   const resOf = l => log(mul(tr(l.R), mul(C[l.b], tr(C[l.a]))));
   let iters = 0;
-  if (nf && (use.length || (prior && un.length))) {
+  if (nf && (use.length || targets.length)) {
     let kb = 0;
     for (const l of use) if (id[l.a] >= 0 && id[l.b] >= 0) kb = Math.max(kb, Math.abs(id[l.a] - id[l.b]));
     const N = 3 * nf, k = 3 * kb + 2, K = k + 1;
@@ -88,12 +92,9 @@ export function solvePoses(n, links, anchors, { fScale = 2, maxIter = 20, unary 
           }
         }
       }
-      if (prior) {
-        const wt = 1 / (prior.sigma * prior.sigma);
-        for (let i = 0; i < n; i++) if (id[i] >= 0 && prior.C[i]) {
-          const r = log(mul(C[i], tr(prior.C[i])));
-          for (let c = 0; c < 3; c++) { const j = 3 * id[i] + c; add(j, j, wt); g[j] += wt * r[c]; }
-        }
+      for (const t of targets) {
+        const r = log(mul(C[t.k], tr(t.C))), wt = 1 / (t.sigma * t.sigma);
+        for (let c = 0; c < 3; c++) { const j = 3 * id[t.k] + c; add(j, j, wt); g[j] += wt * r[c]; }
       }
       for (const u of un) {
         // 残差 r = ∠(Cᵀ·v, S) − ang;  C ← exp(δ)·C 时 ∠ 的变化 = δ · (v × C·S) / sin ∠

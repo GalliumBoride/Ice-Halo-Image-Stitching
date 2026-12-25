@@ -10,7 +10,8 @@
 
 import { LENS } from './geom.js';
 import { rayFn, finishSky, mirrorAxis, parhelicScore, skyAt, SKY, RING_EDGE, RING46_EDGE } from '../vid/anchor.js';
-import { angleDeg } from '../vid/rot.js';
+import { angleDeg, mv, tr } from '../vid/rot.js';
+import { arcTemplates } from '../vid/arcfit.js';
 
 const D2R = Math.PI / 180;
 const INK = [226, 232, 240], DIM = [148, 163, 184], CY = [103, 215, 232], AM = [245, 176, 65], GR = [95, 211, 141], RD = [239, 122, 122], VI = [167, 139, 250];
@@ -40,7 +41,7 @@ const fovLong = cam => { const v = 2 * LENS[cam.lens].gi(cam.scale) / D2R; retur
  * canvas: 盖在舞台上的那张画布; t: 翻译; onChange(): 显示 / 隐藏变了 (让界面同步按钮).
  * 返回 { begin, ev, finish, skip, end, toggle, on (用户要不要看), showing() }
  */
-export function createScanFx({ canvas, t, storeKey, onChange }) {
+export function createScanFx({ canvas, t, arcTable, storeKey, onChange }) {
   const ctx = canvas.getContext('2d');
   let G = null, st = null, raf = 0, lastDraw = 0, SW = 0, SH = 0, on = true;
   const reduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -99,7 +100,10 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       case 'pair': {
         const r = e.res, ok = !!r && r.c1 >= 0.7 && r.ov >= 0.2;
         st.done++; st.cursors[e.wi] = e.b;
-        if (e.kind === 'adj' || e.kind === 'coarse') st.adj[e.a] = r ? r.c1 : -1;
+        if (G.stills && e.kind === 'adj' && Math.abs(e.b - e.a) > 1) {
+          if (e.a < e.b) st.arcs.push({ a: e.a, b: e.b, ok });
+        }
+        else if (e.kind === 'adj' || e.kind === 'coarse') st.adj[Math.min(e.a, e.b)] = r ? r.c1 : -1;
         else if (e.kind === 'long') st.arcs.push({ a: e.a, b: e.b, ok });
         else st.loops.push({ a: e.a, b: e.b, ok });
         st.latest[e.wi] = { seq: ++st.seq, wi: e.wi, kind: e.kind, a: e.a, b: e.b, R: r && r.R, c1: r ? r.c1 : NaN, ok, cam: e.cam };
@@ -128,6 +132,9 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         st.C = e.C; st.comp = e.comp; st.cuts = e.cuts || []; st.cam = e.cam;
         break;
       case 'balance': {
+        st.repaired = e.offsets.filter(o => o.accepted);
+        if (e.offsets.length || e.cuts.length)
+          say('bridge', t('fx.lgBridge', { n: e.offsets.filter(o => o.accepted).length, m: e.cuts.length }));
         const used = e.checks.filter(c => c.applied);
         say('balance', t('fx.lgBalance', { n: e.checks.length, up: used.filter(c => c.weight > 1).length,
           down: used.filter(c => c.weight < 1).length }));
@@ -202,16 +209,34 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     let k0 = idx[0]; for (const k of idx) if (dot(res.C[k].slice(6, 9), S) > dot(res.C[k0].slice(6, 9), S)) k0 = k;
     const frames = [k0]; for (let i = 1; i <= 3; i++) { const k = idx[Math.min(idx.length - 1, Math.round(i * idx.length / 4))]; if (!frames.includes(k)) frames.push(k); }
     const parh = zen.how.rho === 'parhelic';
-    const steps = [['mirror', 550], ['parhelic', parh ? 700 : 450], ['lock', 500], ['frames', 240 * frames.length]];
+    // 只展示实际采用的晕弧。由识别时的理论曲线回到该镜头的参考系，断开的线段分开画。
+    const guides = [];
+    if (arcTable && zen.how.rho === 'arcs' && zen.detail?.arcFit?.accepted) {
+      const Wt = tr(best.W);
+      for (const curve of arcTemplates(arcTable, h)) {
+        const support = zen.detail.arcFit.arcs.find(a => a.id === curve.id);
+        if (!support) continue;
+        const lines = [];
+        for (const p of curve.samples) {
+          if (p.gap || !lines.length) lines.push([]);
+          lines[lines.length - 1].push(mv(Wt, p.dir));
+        }
+        guides.push({ ...support, lines, color: [CY, VI, GR, AM, INK][guides.length] });
+      }
+      const strong = best.balance?.frames?.slice().sort((a, b) => b.arcPoints - a.arcPoints)[0];
+      if (strong && !frames.includes(strong.k)) frames.splice(1, 0, strong.k);
+    }
+    const steps = [['mirror', 550], ['shape', parh || guides.length ? 850 : 0], ['lock', 500], ['frames', 240 * frames.length]];
     let total = 0; for (const s of steps) { s.push(total); total += s[1]; }
     say('axis', mir ? `ρ ${mir.rho.toFixed(2)}°  r ${mir.corr.toFixed(3)}${zen.how.rho === 'level' && mir.corr < 0.35 ? '  ✗' : ''}` : '—', !mir);
     const pc = zen.detail && zen.detail.parhelic;
-    say('circle', pc ? `h ${pc.h.toFixed(2)}°  ${t('fx.lgArc', { a: pc.arc.toFixed(0) })}${parh ? '' : '  ✗'}` : '—', !parh);
+    if (parh && pc) say('circle', t('fx.lgArc', { a: pc.arc.toFixed(0) }));
+    for (const a of guides) say('arcs', t('a.' + a.id) + '  ' + a.points + '/' + a.visible);
     say('zenith', `h ${h.toFixed(2)}°  ρ ${zen.rho.toFixed(2)}°  ${t('fx.lgConf', { c: zen.conf.toFixed(2) })}`);
     st.view = 'final';
     st.disc = { M, dirty: true, thMax: 0 };
     return new Promise(done => {
-      st.final = { t0: performance.now(), steps, total, best, M, zen, Z, S, mir, hs, ring, frames, res, parh, rc: sh.rc, done };
+      st.final = { t0: performance.now(), steps, total, best, M, zen, Z, S, mir, hs, ring, frames, res, parh, guides, rc: sh.rc, done };
       st.final.timer = setTimeout(skip, total + 500);
     });
   }
@@ -511,13 +536,22 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
         g2.beginPath(); g2.moveTo(a[0], a[1]); g2.lineTo(b[0], b[1]); if (!good) g2.setLineDash([4, 4]);
         g2.strokeStyle = col(good ? GR : DIM, 0.85); g2.lineWidth = 1.25; g2.stroke(); g2.setLineDash([]);
       }
-      // 幻日环
-      if (past('parhelic')) {
-        const kk = step[0] === 'parhelic' ? k : 1, n = Math.round(F.ring.length * kk);
+      if (past('shape')) for (const guide of F.guides) {
+        g2.beginPath();
+        for (const line of guide.lines) {
+          const n = Math.round(line.length * (step[0] === 'shape' ? k : 1));
+          for (let i = 0; i < n; i++) {
+            const [x, y] = ofDir(line[i]);
+            if (i) g2.lineTo(x, y); else g2.moveTo(x, y);
+          }
+        }
+        g2.strokeStyle = col(guide.color, 0.9); g2.lineWidth = 1.5; g2.stroke();
+      }
+      if (F.parh && past('shape')) {
+        const kk = step[0] === 'shape' ? k : 1, n = Math.round(F.ring.length * kk);
         g2.beginPath(); let pen = false, lp = null;
         for (let i = 0; i < n; i++) { const p = ofDir(F.ring[i].P); if (lp && Math.hypot(p[0] - lp[0], p[1] - lp[1]) > rad * 0.5) pen = false; if (pen) g2.lineTo(p[0], p[1]); else g2.moveTo(p[0], p[1]); pen = true; lp = p; }
-        if (!F.parh) g2.setLineDash([3, 5]);
-        g2.strokeStyle = col(F.parh ? CY : DIM, F.parh ? 0.55 : 0.5); g2.lineWidth = 1; g2.stroke(); g2.setLineDash([]);
+        g2.strokeStyle = col(CY, 0.55); g2.lineWidth = 1; g2.stroke();
         for (let i = 0; i < n; i++) { const r = F.ring[i].ridge; if (!(r >= 1)) continue; const p = ofDir(F.ring[i].P); g2.fillStyle = col(CY, F.parh ? 1 : 0.6); g2.fillRect(p[0] - 1.5, p[1] - 1.5, 3, 3); }
       }
       // 天顶 + 地平线
@@ -543,7 +577,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       const hz = ofDir(unit([F.S[0] - dot(F.S, F.Z) * F.Z[0], F.S[1] - dot(F.S, F.Z) * F.Z[1], F.S[2] - dot(F.S, F.Z) * F.Z[2]]));
       label(g2, t('fx.lHorizon'), hz[0] + 8, hz[1] + 9, INK, 0.85);
     }
-    if (F && F.parh && past('parhelic')) { for (const off of [100, -100, 140, -140, 60, -60]) { const P = F.ring[Math.round(F.ring.length * (0.5 + off / 360)) % F.ring.length]; if (!(P.ridge === P.ridge)) continue; const p = ofDir(P.P); if (Math.hypot(p[0] - cx, p[1] - cy) <= rad - 40) { label(g2, t('fx.lParhelic'), p[0] + 8, p[1] - 10, CY); break; } } }
+    if (F && F.parh && past('shape')) { for (const off of [100, -100, 140, -140, 60, -60]) { const P = F.ring[Math.round(F.ring.length * (0.5 + off / 360)) % F.ring.length]; if (!(P.ridge === P.ridge)) continue; const p = ofDir(P.P); if (Math.hypot(p[0] - cx, p[1] - cy) <= rad - 40) { label(g2, t('fx.lParhelic'), p[0] + 8, p[1] - 10, CY); break; } } }
     if (!F && st.live && st.live.total) label(g2, `${st.live.done} / ${st.live.total}`, R.x + R.w - 2, R.y + 10, DIM, 0.95, 'right');
   }
   /** 结尾演示到哪一步了: { step: [名字, 时长, 开始], k (这一步走了几成), past(名字) } */
@@ -557,7 +591,19 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
   function drawFinalCharts(g2, x, y, w, h, now) {
     const F = st.final, { step, k, past } = stepNow(now);
     if (F.mir) chart(g2, x, y, w, h, t('fx.chMirror'), F.mir.curve.map(c => [c[0], c[1]]), { mark: F.zen.how.rho === 'level' ? null : F.zen.rho, c: GR, upto: step[0] === 'mirror' ? k : 1, note: `ρ ${F.mir.rho.toFixed(1)}°` });
-    if (past('parhelic')) chart(g2, x, y + h + 8, w, h, t('fx.chParhelic'), F.hs, { mark: F.parh ? F.zen.h : null, c: CY, upto: step[0] === 'parhelic' ? k : 1, note: F.parh ? `h ${F.zen.h.toFixed(1)}°` : '—' });
+    if (!past('shape')) return;
+    if (F.parh) chart(g2, x, y + h + 8, w, h, t('fx.chParhelic'), F.hs, { mark: F.zen.h, c: CY, upto: step[0] === 'shape' ? k : 1, note: `h ${F.zen.h.toFixed(1)}°` });
+    if (F.guides.length) {
+      const top = y + h + 8, row = Math.min(22, (h - 20) / F.guides.length);
+      g2.font = `11px ${UI}`; g2.textBaseline = 'middle'; g2.textAlign = 'left';
+      g2.fillStyle = col(DIM); g2.fillText(t('fx.chArcs'), x + 8, top + 10, w - 16);
+      F.guides.forEach((a, i) => {
+        const yy = top + 20 + (i + 0.5) * row;
+        g2.fillStyle = col(a.color); g2.textAlign = 'left';
+        g2.fillText(t('a.' + a.id), x + 8, yy, w - 80);
+        g2.textAlign = 'right'; g2.fillText(a.points + '/' + a.visible, x + w - 8, yy);
+      });
+    }
   }
 
   /** 结尾: 在原图上画认出的太阳、22° 晕、幻日环、地平线 */
@@ -571,6 +617,10 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     // 名字标在线上离画面右边 1/4 处最近的那一点
     const tagLine = (dirs, txt, c) => { let best = null, bd = Infinity; for (const d of dirs) { if (!framePt(T, C, proj, d, q) || q[0] < T.x0 + 40 || q[0] > T.x0 + T.fw - 70 || q[1] < T.y0 + 16 || q[1] > T.y0 + T.fh - 44) continue; const dd = Math.abs(q[0] - (T.x0 + 0.75 * T.fw)); if (dd < bd) { bd = dd; best = [q[0], q[1]]; } } if (best) label(g2, txt, best[0], best[1] - 10, c); };
     tagLine(hor, t('fx.lHorizon'), INK);
+    for (const a of F.guides) for (const line of a.lines) {
+      frameLine(g2, T, C, proj, line);
+      g2.strokeStyle = col(a.color, 0.85); g2.lineWidth = 1.3; g2.stroke();
+    }
     if (F.parh) tagLine(F.ring.map(r => r.P), t('fx.lParhelic'), CY);
     if (F.parh) {
       frameLine(g2, T, C, proj, F.ring.map(r => r.P).concat([F.ring[0].P])); g2.strokeStyle = col(CY, 0.7); g2.lineWidth = 1; g2.stroke();
@@ -612,7 +662,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
 
   /** 时间线: 相邻帧配得多好 (色条) / 直接配上的远距离帧对 (上方的弧) / 闭环 (下方的弧) / 断开处 */
   function drawTimeline(g2, x, y, w, h) {
-    const n = G.n, X = k => x + (k + 0.5) / n * w, base = y + h - 16;
+    const n = G.n, X = k => x + (k + 0.5) / n * w, base = y + h - 26;
     g2.fillStyle = 'rgba(255,255,255,.07)'; g2.fillRect(x, base - 1.5, w, 3);
     for (let i = 0; i < n - 1; i++) {
       const c = st.adj[i]; if (c !== c) continue;
@@ -622,19 +672,23 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     const arcs = (list, up, c) => {
       for (const pass of [false, true]) {
         g2.beginPath();
-        for (const a of list) { if (a.ok !== pass) continue; const xa = X(a.a), xb = X(a.b), hh = Math.min(up ? h - 22 : 12, 3 + 0.35 * (xb - xa)); g2.moveTo(xa, base + (up ? -2 : 2)); g2.quadraticCurveTo((xa + xb) / 2, base + (up ? -2 - 2 * hh : 2 + 2 * hh), xb, base + (up ? -2 : 2)); }
+        for (const a of list) { if (a.ok !== pass) continue; const xa = X(a.a), xb = X(a.b), hh = Math.min(up ? h - 30 : 10, 3 + 0.35 * (xb - xa)); g2.moveTo(xa, base + (up ? -2 : 2)); g2.quadraticCurveTo((xa + xb) / 2, base + (up ? -2 - 2 * hh : 2 + 2 * hh), xb, base + (up ? -2 : 2)); }
         g2.strokeStyle = pass ? col(c, up ? 0.45 : 0.95) : col(RD, 0.5); g2.lineWidth = 1; g2.stroke();
       }
     };
     arcs(st.arcs, true, CY); arcs(st.loops, false, GR);
+    for (const { a } of st.repaired || []) {
+      g2.fillStyle = col(VI); g2.fillRect(X(a + 0.5) - 1.5, base - 8, 3, 16);
+    }
     g2.fillStyle = col(RD, 1); for (const c of st.cuts) g2.fillRect(X(c + 0.5) - 1, base - 9, 2, 18);
     g2.fillStyle = col(INK, 0.55); for (const k of G.ks) g2.fillRect(X(k) - 0.5, base + 3, 1, 3);
     if (st.view === 'frame') { g2.fillStyle = col(INK, 0.95); for (const k of st.cursors) if (k != null) { const cx = X(k); g2.beginPath(); g2.moveTo(cx, base - 3); g2.lineTo(cx - 3.5, base - 9); g2.lineTo(cx + 3.5, base - 9); g2.closePath(); g2.fill(); } }
     g2.font = `10px ${MONO}`; g2.textBaseline = 'middle'; g2.fillStyle = col(DIM, 0.9);
     const tm = G.times || [];
-    g2.textAlign = 'left'; g2.fillText(`${(tm[0] || 0).toFixed(1)} s`, x, y + h - 4);
-    g2.textAlign = 'right'; g2.fillText(`${(tm[n - 1] || 0).toFixed(1)} s`, x + w, y + h - 4);
-    g2.textAlign = 'center'; g2.fillText(t(w >= 640 ? 'fx.tlNote' : 'fx.tlShort', { n }), x + w / 2, y + h - 4);
+    g2.textAlign = 'left'; g2.fillText(G.stills ? '#1' : `${(tm[0] || 0).toFixed(1)} s`, x, y + h - 4);
+    g2.textAlign = 'right'; g2.fillText(G.stills ? '#' + n : `${(tm[n - 1] || 0).toFixed(1)} s`, x + w, y + h - 4);
+    const key = st.repaired?.length ? 'fx.tlRepaired' : 'fx.tlNote';
+    g2.textAlign = 'center'; g2.fillText(t(w >= 640 ? key : 'fx.tlShort', { n }), x + w / 2, y + h - 4, Math.max(1, w - 96));
   }
 
   function drawLog(g2, x, y, w, h) {
@@ -655,7 +709,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
     const F = st.view === 'final' ? st.final : null, full = st.locate;
     if (F) {
       const e = now - F.t0, s = F.steps.filter(x => e >= x[2]).pop() || F.steps[0];
-      const txt = s[0] === 'mirror' ? t('fx.hMirror') : s[0] === 'parhelic' ? t('fx.hParhelic') : t('fx.hLock', { h: F.zen.h.toFixed(1), how: t('fx.how.' + F.zen.how.rho) }) + (F.zen.conf < 0.7 ? t('fx.unsure') : '');
+      const txt = s[0] === 'mirror' ? t('fx.hMirror') : s[0] === 'shape' ? t(F.guides.length ? 'fx.hArcs' : 'fx.hParhelic') : t('fx.hLock', { h: F.zen.h.toFixed(1), how: t('fx.how.' + F.zen.how.rho) }) + (F.zen.conf < 0.7 ? t('fx.unsure') : '');
       return ['5/5', txt];
     }
     if (st.stage === 'balance') return [full ? '5/5' : '2/2', t('fx.hBalance')];

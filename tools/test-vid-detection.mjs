@@ -107,7 +107,9 @@ const error = (a, b) => angleDeg(mul(a, tr(b)));
   for (let k = 0; k < 4; k++) assert.ok(error(mat(photos[k]), C[k]) < 1e-6);
   Object.assign(photos[2], { az: 40, vAnchor: true, vAuto: false });
   auto.solveAndApply(g);
-  assert.ok(Math.abs(photos[3].az - 40) < 1e-6);
+  assert.ok(photos[2].placement.fit.outlier);
+  assert.equal(photos[2].placement.manualPose.az, 40);
+  assert.ok(error(mat(photos[3]), C[3]) < 0.5);
   assert.ok(error(mat(photos[1]), C[1]) < 1e-6);
   assert.equal(photos[4].placed, false);
 }

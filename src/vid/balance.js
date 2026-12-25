@@ -1,6 +1,7 @@
 // 先保留整条原解，用像素平移复核已有帧对，再用重复拍到的晕弧做一次有界的整体调整。
 import { D2R } from '../app/geom.js';
 import { balanceOffsets } from './offset.js';
+import { checkSweeps } from './sweep.js';
 import { arcObservations, arcError } from './arc-track.js';
 import { solvePoses } from './graph.js';
 import { mul, tr, angleDeg } from './rot.js';
@@ -34,7 +35,7 @@ export function verifyAdjustment(C, next, indices, links, anchors, test) {
   return { accepted: !reason, reason, beforeDeg: before, afterDeg: after, maxDeg: max };
 }
 
-export async function balancePoses(B, cam, graph, shots, table, ring, pc) {
+export async function balancePoses(B, cam, graph, shots, table, ring, pc, offsets = []) {
   const { C, comp, links } = graph;
   const pixels = await balanceOffsets(B, cam, links, C);
   if (!pixels || !B.live()) return null;
@@ -78,5 +79,6 @@ export async function balancePoses(B, cam, graph, shots, table, ring, pc) {
   }
   for (const p of pixels.checks) p.applied = p.action !== 'keep' && applied.has(comp[p.a]);
   const balanced = links.map((l, i) => applied.has(comp[l.a]) ? pixels.links[i] : l);
+  checkSweeps(B, cam, acceptedC, comp, balanced, shots, observations, ring.concat(pc), offsets);
   return { C: acceptedC, links: balanced, checks: pixels.checks };
 }

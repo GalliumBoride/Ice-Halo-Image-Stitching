@@ -28,6 +28,7 @@ import { parhelicUnary } from './parhelic.js';
 import { matchSunGroup, refineWithArcs } from './arcfit.js';
 import { recoverOffsets } from './offset.js';
 import { balancePoses } from './balance.js';
+import { registerStills } from './stills.js';
 import { I3, mul, tr, angleDeg } from './rot.js';
 import { whiteLevel, blobThreshold, brightBlobs, findSun, sunCandidates, haloScore, zenithPrior, finishSky, ringEdge, ringCentre, solveZenith, worldFrom, RING_EDGE, rayFn, ringLens, ringUnary } from './anchor.js';
 
@@ -89,6 +90,7 @@ export const C0 = [0, -1, 0, 0, 0, 1, 1, 0, 0];
 
 /** 相邻 + 远距离配准 → 约束. seeds[i]: 第 i → i+1 帧转动的初值 (可缺). 取消返回 null */
 export async function registerAll(B, cam, seeds) {
+  if (B.stills) return registerStills(B, cam);
   const n = B.n, fovS = fovShortDeg(cam, B.w, B.h);
   const adj = await B.reg(cam, Array.from({ length: n - 1 }, (_, i) => ({ a: i, b: i + 1, inits: seeds && seeds[i] ? [seeds[i], I3()] : [I3()], robust: true })), true, 'adj');
   if (!B.live()) return null;
@@ -274,11 +276,11 @@ export async function autoAlign(B, { given = null, hFixed = null, lenses, locate
   let ringPose = null, sunPick = null;
   const base = () => ({ cam, calib, ringCal, ringSeen, ringPose, sunPick, loops: loops.length, loopFix, ringFix, links, cuts: reg.cuts, offsets: reg.offsets, adj: reg.adj, long: reg.long, fovS: reg.fovS, comp: shots.comp, C: shots.C, white });
   const balance = async (out, ringPts, pc) => {
-    const result = await balancePoses(B, cam, { C: shots.C, comp: shots.comp, links }, out, arcTable, ringPts, pc);
+    const result = await balancePoses(B, cam, { C: shots.C, comp: shots.comp, links }, out, arcTable, ringPts, pc, reg.offsets);
     if (!result || !B.live()) return null;
     links = result.links;
     shots.C = result.C;
-    viz({ t: 'balance', checks: result.checks, shots: out });
+    viz({ t: 'balance', checks: result.checks, shots: out, offsets: reg.offsets, cuts: reg.cuts });
     viz({ t: 'shots', cam, C: shots.C, comp: shots.comp, cuts: reg.cuts });
     return result.checks;
   };

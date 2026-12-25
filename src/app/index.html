@@ -372,6 +372,11 @@
     </div>
     <div class="stage-bar" id="stageBar"></div>
     <p class="touch-hint touch-only" id="touchHint"></p>
+    <div id="videoReview" class="video-review" hidden>
+      <span id="reviewSummary" role="status"></span>
+      <button class="btn small" id="reviewJump" hidden></button>
+      <button class="btn small primary" id="btnRefine" data-i18n="auto.refine" data-i18n-title="auto.refineHint" hidden>Auto-stitch</button>
+    </div>
     <div class="film" id="film"></div>
   </main>
 </div>
@@ -449,6 +454,8 @@
           <p class="note" data-i18n="vid.dropNote">Anything your browser can play (MP4 / H.264, WebM; MOV on most systems). The video stays on your computer.</p>
         </div>
         <video id="vidEl" controls muted playsinline preload="auto" hidden></video>
+        <button class="btn small" id="btnVidChange" data-i18n="vid.change" hidden>Change video</button>
+        <p class="note" id="vidKeep" data-i18n="vid.keep" hidden>Frames already added to this project are kept.</p>
       </div>
       <div class="vid-right">
         <p class="note" data-i18n="vid.intro">Cut a halo video into still frames. Then put them straight into this stitching, or save them to a folder.</p>

@@ -1,8 +1,8 @@
 // 视频拆帧: 选一段视频, 每隔几秒取一帧, 直接加进拼接, 或存进一个文件夹 (浏览器不支持写文件夹时打包成 .zip 下载).
 // 解码交给浏览器自己的 <video>: 跳到时刻 → 等 seeked → 画到画布 → 编码成 JPEG / PNG. 视频不离开本机.
 //
-// 自动对齐 (开关默认开): 除了要拼的帧, 之间再取更密的小图 (约每 0.25 s 一张, 长边 640), 交给 auto.js 做帧间配准 —
-//   用户只要亲手对好一帧, 其余的自动跟上.
+// 自动对齐时额外提取较密的跟踪小图 (约每 0.25 s 一张, 长边 640)，交给 auto.js 做帧间配准。
+// 手动对齐时保留较稀的跟踪小图，以便用户之后手动触发配准。
 //
 // api (main.js 提供): { t, addVideoFrames(File[], 视频记录, 选帧记录[], 小图组 | null), toast(msg), download(blob, name) }
 
@@ -14,8 +14,8 @@ const A_STEP = 0.25, A_MAX = 480, A_BYTES = 160e6, A_LONG = 640;      // 小图:
 
 export function createVideoTool(api) {
   const { t } = api;
-  const dlg = $('dlgVideo'), vid = $('vidEl'), drop = $('vidDrop');
-  let file = null, url = null, fmt = 'jpeg', busy = null;
+  const dlg = $('dlgVideo'), drop = $('vidDrop');
+  let vid = $('vidEl'), file = null, pending = null, loadTimer, fmt = 'jpeg', busy = null;
 
   const num = id => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : 0; };
   const base = () => ($('vidPrefix').value.trim() || 'frame').replace(/[\\/:*?"<>|]+/g, '_');
@@ -45,7 +45,12 @@ export function createVideoTool(api) {
     if (n < 2 || !vid.videoWidth) return null;
     // 十秒左右就扫完一圈的短片，隔 0.25 s 可能已转过半个短边。加密跟踪帧，保留用户选定的成片间隔。
     const step = Math.max(A_STEP / 2, Math.min(A_STEP, (ts[n - 1] - ts[0]) / 64)) / (dense() ? 2 : 1);
-    const m = Math.max(1, Math.min(Math.ceil((ts[1] - ts[0]) / step - 1e-9), Math.floor((A_MAX - 1) / (n - 1))));
+    let m = Math.max(1, Math.min(Math.ceil((ts[1] - ts[0]) / step - 1e-9), Math.floor((A_MAX - 1) / (n - 1))));
+    // 手动开始也保留跟踪图，之后可直接用标注拼接。尽量只用选帧，长间隔最多补两张，总共最多补 60 张。
+    if (!autoOn()) {
+      const spacing = Math.ceil((ts[1] - ts[0]) / 0.5 - 1e-9);
+      m = Math.min(m, 3, 1 + Math.floor(60 / (n - 1)), Math.max(spacing, Math.ceil(3 / (n - 1))));
+    }
     const all = [];
     for (let i = 0; i < n - 1; i++) for (let j = 0; j < m; j++) all.push(ts[i] + (ts[i + 1] - ts[i]) * j / m);
     all.push(ts[n - 1]);
@@ -57,6 +62,9 @@ export function createVideoTool(api) {
   function sync() {
     const n = times().length, has = !!file && Number.isFinite(vid.duration);
     drop.hidden = !!file; vid.hidden = !file;
+    $('btnVidChange').hidden = $('vidKeep').hidden = !file;
+    $('btnVidChange').disabled = !!busy;
+    vid.controls = !busy;
     const ap = has && autoOn() ? autoPlan() : null;
     $('vidOptions').hidden = !autoOn();
     $('vidOptionsValue').textContent = [fixedFov() && fixedFov() + '°', dense() && t('vid.denseOn')].filter(Boolean).join(' · ');
@@ -65,36 +73,65 @@ export function createVideoTool(api) {
     $('vidNameEg').textContent = has ? t('vid.nameEg', { name: nameOf(times()[0] || 0, 0) }) : '';
     $('vidMeta').textContent = has ? `${file.name} · ${vid.videoWidth} × ${vid.videoHeight} · ${vid.duration.toFixed(1)} s` : '';
     for (const b of $('vidFmt').children) b.classList.toggle('on', b.dataset.v === fmt);
-    for (const id of ['btnVidAdd', 'btnVidSave']) $(id).disabled = !has || !n || !!busy;
+    for (const id of ['btnVidAdd', 'btnVidSave']) $(id).disabled = !has || !n || !!busy || !!pending;
     $('vidProg').hidden = !busy;
+  }
+  // 先单独读取新片源。文件损坏或连续选了几次时，旧预览和取帧设置仍可用。
+  function release(v) {
+    v.onloadedmetadata = v.ondurationchange = v.onseeked = v.onerror = null;
+    if (v.src) URL.revokeObjectURL(v.src);
+    v.removeAttribute('src'); v.load();
+  }
+  function cancelLoad() {
+    if (!pending) return;
+    clearTimeout(loadTimer);
+    release(pending); pending = null;
+    $('vidNote').textContent = '';
   }
   function load(f) {
     if (!f || busy) return;
-    if (url) URL.revokeObjectURL(url);
-    file = f; url = URL.createObjectURL(f);
-    $('vidFov').value = ''; $('vidDense').checked = false;
-    $('vidPrefix').value = f.name.replace(/\.[^.]+$/, '');
-    $('vidNote').textContent = '';
-    vid.src = url;
-    const ready = () => {
-      $('vidFrom').value = 0; $('vidTo').value = vid.duration.toFixed(1);
-      const every = vid.duration > 120 ? 5 : vid.duration > 30 ? 2 : 1;
-      $('vidEvery').value = every;
+    cancelLoad();
+    vid.pause();
+    const next = pending = document.createElement('video');
+    next.controls = next.muted = next.playsInline = true;
+    next.preload = 'auto';
+    $('vidNote').textContent = t('vid.loading');
+    const fail = () => {
+      if (next !== pending) return;
+      cancelLoad();
+      $('vidNote').textContent = t('vid.cantPlay', { name: f.name });
       sync();
     };
-    vid.onloadedmetadata = () => {
-      if (Number.isFinite(vid.duration)) { ready(); return; }
-      // 有些 WebM (屏幕录制、MediaRecorder) 头里没有时长: 跳到很远处让浏览器自己算出来, 再回到开头
-      const fix = () => {
-        if (!Number.isFinite(vid.duration)) return;
-        vid.removeEventListener('durationchange', fix);
-        vid.addEventListener('seeked', () => ready(), { once: true });
-        vid.currentTime = 0;
-      };
-      vid.addEventListener('durationchange', fix);
-      vid.currentTime = 1e101;
+    const ready = () => {
+      if (next !== pending) return;
+      if (!(next.duration > 0) || !Number.isFinite(next.duration) || !next.videoWidth) { fail(); return; }
+      clearTimeout(loadTimer); pending = null;
+      next.onloadedmetadata = next.ondurationchange = next.onseeked = next.onerror = null;
+      next.id = vid.id;
+      vid.replaceWith(next);
+      release(vid);
+      vid = next; file = f;
+      $('vidFov').value = ''; $('vidDense').checked = false;
+      $('vidPrefix').value = f.name.replace(/\.[^.]+$/, '');
+      $('vidNote').textContent = '';
+      $('vidFrom').value = 0; $('vidTo').value = vid.duration.toFixed(1);
+      $('vidEvery').value = vid.duration > 120 ? 5 : vid.duration > 30 ? 2 : 1;
+      sync();
     };
-    vid.onerror = () => { $('vidNote').textContent = t('vid.cantPlay', { name: f.name }); file = null; sync(); };
+    next.onloadedmetadata = () => {
+      if (Number.isFinite(next.duration)) { ready(); return; }
+      // 有些 WebM (屏幕录制、MediaRecorder) 头里没有时长: 跳到很远处让浏览器自己算出来, 再回到开头
+      next.ondurationchange = () => {
+        if (!Number.isFinite(next.duration)) return;
+        next.ondurationchange = null;
+        next.onseeked = ready;
+        next.currentTime = 0;
+      };
+      next.currentTime = 1e101;
+    };
+    next.onerror = fail;
+    loadTimer = setTimeout(fail, 30000);
+    next.src = URL.createObjectURL(f);
     sync();
   }
 
@@ -168,7 +205,7 @@ export function createVideoTool(api) {
     }
     const range = selection(), ts = times(range), n = ts.length;
     if (n > MAX_ADD) { $('vidNote').textContent = t('vid.tooMany', { n, max: MAX_ADD }); return; }
-    const files = [], frames = [], small = autoOn() ? autoPlan(ts) : null;
+    const files = [], frames = [], small = autoPlan(ts);
     const video = {
       id: 'v-' + Date.now().toString(36), name: file.name, sizeBytes: file.size,
       width: vid.videoWidth, height: vid.videoHeight, durationSec: vid.duration,
@@ -211,7 +248,7 @@ export function createVideoTool(api) {
   }
 
   // ---- 事件
-  $('btnVidPick').addEventListener('click', () => $('fileVideo').click());
+  for (const id of ['btnVidPick', 'btnVidChange']) $(id).addEventListener('click', () => $('fileVideo').click());
   $('fileVideo').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; });
   for (const id of ['vidFrom', 'vidTo', 'vidEvery', 'vidPrefix', 'vidFov', 'vidDense']) $(id).addEventListener('input', sync);
   $('vidAuto').addEventListener('change', sync);
@@ -224,16 +261,21 @@ export function createVideoTool(api) {
   $('btnCloseVid').addEventListener('click', close);
   dlg.addEventListener('pointerdown', e => { if (e.target === dlg && !busy) close(); });
   let depth = 0;
-  dlg.addEventListener('dragenter', e => { e.preventDefault(); depth++; drop.classList.add('dropping'); });
-  dlg.addEventListener('dragover', e => e.preventDefault());
-  dlg.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; drop.classList.remove('dropping'); } });
+  function highlight(on) { for (const el of [drop, vid]) el.classList.toggle('dropping', on); }
+  dlg.addEventListener('dragenter', e => { e.preventDefault(); if (!busy && ++depth === 1) highlight(true); });
+  dlg.addEventListener('dragover', e => { e.preventDefault(); if (busy && e.dataTransfer) e.dataTransfer.dropEffect = 'none'; });
+  dlg.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; highlight(false); } });
   dlg.addEventListener('drop', e => {
-    e.preventDefault(); e.stopPropagation(); depth = 0; drop.classList.remove('dropping');
+    e.preventDefault(); e.stopPropagation(); depth = 0; highlight(false);
     const f = [...(e.dataTransfer ? e.dataTransfer.files : [])].find(x => x.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv)$/i.test(x.name));
     if (f) load(f);
   });
 
   function open(f) { dlg.hidden = false; if (f) load(f); sync(); }
-  function close() { if (busy) busy.stop = true; vid.pause(); dlg.hidden = true; }
+  function close() {
+    if (busy) busy.stop = true;
+    cancelLoad(); depth = 0; highlight(false);
+    vid.pause(); dlg.hidden = true;
+  }
   return { open, close, load, get busy() { return !!busy; }, get frames() { return times(); } };
 }

@@ -93,13 +93,20 @@ export default async function (t) {
   assert.deepEqual(manual.photos.map(p => p.frame.index), [2, 1, 0]);
   assert.equal(manual.videos[0].selection.autoRequested, false);
   assert.equal(manual.videos[0].name, 'case.webm');
-  assert.equal(manual.photos[0].frame.trackingIndex, null);
+  assert.deepEqual(manual.photos.map(p => p.frame.trackingIndex), [4, 2, 0]);
   assert.equal(manual.photos[1].frame.timeSec, 0.523);
   assert.equal(manual.photos[1].frame.videoId, manual.videos[0].id);
   assert.equal(reopened.photos[1].observation, 'frame 2');
   assert.deepEqual(reopened.photos[1].placement, manual.photos[1].placement);
   assert.deepEqual(reopened.photos.map(p => p.placed), [false, true, false]);
   console.log('ok manual video extraction, time and order, re-extraction', reopened.photos.map(p => p.frame.mediaTimeSec));
+  assert.equal(await t.ev("!el('btnRefine').hidden && st.auto.canRefine(s.photos[s.cur])"), true);
+  await t.ev("el('btnRefine').click()");
+  await wait('!st.auto.running()');
+  const assisted = await t.ev('save()');
+  assert.ok(assisted.photos[1].placement.manualPose && assisted.photos[1].placement.fit);
+  assert.ok(assisted.photos.filter(p => p.placed).length >= 2);
+  console.log('ok manual-first auto-stitch control and soft placement');
 
   await t.ev("removeAll(); st.video.open(); extract('auto', true)");
   await wait('s.photos.length === 3 && st.auto.groups.length && !st.auto.running()');
@@ -126,7 +133,9 @@ export default async function (t) {
   assert.deepEqual(hand.photos[1].autoPose, automatic.photos[1].autoPose);
   assert.equal(hand.videos[0].registration.scale, hand.photos[1].scale);
   assert.ok(Array.isArray(hand.videos[0].registration.pixelChecks));
-  if (automatic.photos[1].placed) assert.ok(Math.abs(hand.photos[1].sky.rotationFromAutoDeg - 3) < 1e-6);
+  const mark = hand.photos[1].placement;
+  assert.ok(Number.isFinite(mark.fit.residualDeg) && mark.fit.weight > 0);
+  if (automatic.photos[1].placed) assert.ok(Math.abs(mark.manualPose.az - automatic.photos[1].az - 3) < 1e-6);
   for (const p of hand.photos) if (p.placement.method === 'propagated') {
     assert.deepEqual(p.placement.anchorTrackingIndices, [hand.photos[1].frame.trackingIndex]);
   }
