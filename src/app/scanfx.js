@@ -127,6 +127,14 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       case 'shots':
         st.C = e.C; st.comp = e.comp; st.cuts = e.cuts || []; st.cam = e.cam;
         break;
+      case 'balance': {
+        const used = e.checks.filter(c => c.applied);
+        say('balance', t('fx.lgBalance', { n: e.checks.length, up: used.filter(c => c.weight > 1).length,
+          down: used.filter(c => c.weight < 1).length }));
+        for (const { balance: b } of e.shots) if (b?.accepted && b.checkPoints)
+          say('arcs', t('fx.lgArcCheck', { n: b.arcFrames, a: b.beforeDeg.toFixed(2), b: b.afterDeg.toFixed(2) }));
+        break;
+      }
       case 'loopFix': say('loop', `× ${e.kappa.toFixed(4)}  ${e.before.toFixed(2)}° → ${e.after.toFixed(2)}°`); break;
       case 'ringFix': say('ring', `× ${e.factor.toFixed(4)}  (${e.edge.toFixed(2)}°)`); break;
       case 'blobs': st.blobs = e.blobs; break;
@@ -650,6 +658,7 @@ export function createScanFx({ canvas, t, storeKey, onChange }) {
       const txt = s[0] === 'mirror' ? t('fx.hMirror') : s[0] === 'parhelic' ? t('fx.hParhelic') : t('fx.hLock', { h: F.zen.h.toFixed(1), how: t('fx.how.' + F.zen.how.rho) }) + (F.zen.conf < 0.7 ? t('fx.unsure') : '');
       return ['5/5', txt];
     }
+    if (st.stage === 'balance') return [full ? '5/5' : '2/2', t('fx.hBalance')];
     if (st.view === 'cands') return ['4/5', t('fx.hCands')];
     if (st.view === 'sun') return ['4/5', t('fx.hSun')];
     const s = st.stage;

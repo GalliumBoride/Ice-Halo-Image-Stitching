@@ -106,6 +106,7 @@ export function createAuto(api) {
     const chunks = (items, m) => { const o = []; for (let i = 0; i < items.length; i += m) o.push(items.slice(i, i + m)); return o; };
     return {
       n: g.n, w: g.w, h: g.h, skip, rgb: k => g.rgb[k], live, viz,
+      reviewStart: n => stage('balance', n), reviewStep: tick,
       coarse(pairs) {
         stage('coarse', pairs.length);
         return spread(pairs, (p, prev) => ({ kind: 'coarse', ks: [p.a, p.b], a: p.a, b: p.b, inits: prev ? [I3(), prev.R] : [I3()] }),
@@ -188,7 +189,7 @@ export function createAuto(api) {
     if (!res || !live()) { if (fx) fx.end(g); return false; }
     stop(g); g.run = run;
     g.cam = given ? { lens: given.lens, scale: given.scale } : { lens: res.cam.lens, scale: res.cam.scale / g.kf };
-    g.links = res.links; g.cuts = res.cuts; g.offsets = res.offsets; g.comp = res.comp; g.fovS = res.fovS;
+    g.links = res.links; g.cuts = res.cuts; g.offsets = res.offsets; g.checks = res.checks; g.comp = res.comp; g.fovS = res.fovS;
     g.auto = given ? null : res;
     // 结果已经有了: 画面上把认出的太阳、对称轴、幻日环过一遍 (两三秒; 点「跳过」直接出结果)
     if (fx) {

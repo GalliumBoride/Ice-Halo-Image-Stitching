@@ -1253,7 +1253,13 @@ function syncUI() {
     hid($('autoFx'), !fx || run.stage === 'show');
     if (fx) txt($('autoFx'), t(fx.on ? 'auto.fxHide' : 'auto.fxShow'));
   }
-  if (run) { txt($('autoText'), t(run.stage === 'show' ? 'auto.stShow' : run.stage === 'coarse' || run.stage === 'cost' ? 'auto.stCalib' : run.stage === 'ringpts' ? 'auto.stHalo' : run.stage === 'sky' || run.stage === 'ring' || run.stage === 'suncand' ? 'auto.stSky' : 'auto.running', { p: Math.round(run.progress * 100) })); const w = (100 * run.progress).toFixed(1) + '%'; if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w; }
+  if (run) {
+    const stage = { show: 'auto.stShow', coarse: 'auto.stCalib', cost: 'auto.stCalib', ringpts: 'auto.stHalo',
+      sky: 'auto.stSky', ring: 'auto.stSky', suncand: 'auto.stSky', balance: 'auto.stBalance' };
+    txt($('autoText'), t(stage[run.stage] || 'auto.running', { p: Math.round(run.progress * 100) }));
+    const w = (100 * run.progress).toFixed(1) + '%';
+    if (put($('autoFill'), 'w', w)) $('autoFill').style.width = w;
+  }
   cls($('progress'), 'on', arcBusy);
   dis($('btnExportTop'), !P && !nPlaced);
   txt($('btnExportTop').querySelector('span'), t(align && P ? 's5.originalShort' : 'bar.export'));

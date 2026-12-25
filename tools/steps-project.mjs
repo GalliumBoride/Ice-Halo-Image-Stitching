@@ -107,6 +107,8 @@ export default async function (t) {
   const v = automatic.videos[0];
   assert.equal(v.state, 'done');
   assert.ok(v.automatic.shots.length);
+  assert.ok(Array.isArray(v.registration.pixelChecks));
+  assert.deepEqual(v.registration.pixelChecks, v.automatic.registration.pixelChecks);
   for (const p of automatic.photos) {
     assert.equal(v.tracking.timesSec[p.frame.trackingIndex], p.frame.timeSec);
     assert.equal(p.frame.videoId, v.id);
@@ -123,6 +125,7 @@ export default async function (t) {
   assert.deepEqual(hand.videos[0].automatic, v.automatic);
   assert.deepEqual(hand.photos[1].autoPose, automatic.photos[1].autoPose);
   assert.equal(hand.videos[0].registration.scale, hand.photos[1].scale);
+  assert.ok(Array.isArray(hand.videos[0].registration.pixelChecks));
   if (automatic.photos[1].placed) assert.ok(Math.abs(hand.photos[1].sky.rotationFromAutoDeg - 3) < 1e-6);
   for (const p of hand.photos) if (p.placement.method === 'propagated') {
     assert.deepEqual(p.placement.anchorTrackingIndices, [hand.photos[1].frame.trackingIndex]);

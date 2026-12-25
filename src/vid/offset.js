@@ -1,4 +1,4 @@
-// 在缩小后的像素平面上独立估计局部平移。只为跟踪断点提供初值。
+// 在缩小后的像素平面上独立估计局部平移。转成相机转动后才与球面配准比较。
 import { halve, halveMask, prepLevel } from './feat.js';
 import { exp, mul, tr, angleDeg } from './rot.js';
 import { ncc, refine } from './register.js';
@@ -27,11 +27,11 @@ function translation(A, B, dx, dy, step) {
   return { dx, dy, corr, overlap, score };
 }
 
-export function pixelOffset(A, B, cam) {
-  const { w, h } = A, nx = Math.floor(w / 6), ny = Math.floor(h / 6);
-  let peak = translation(A, B, 0, 0, 3);
+export function pixelOffset(A, B, cam, stride = 3) {
+  const { w, h } = A, nx = Math.floor(w / (2 * stride)), ny = Math.floor(h / (2 * stride));
+  let peak = translation(A, B, 0, 0, stride);
   for (let y = -ny; y <= ny; y++) for (let x = -nx; x <= nx; x++) {
-    const p = translation(A, B, x * 3, y * 3, 3);
+    const p = translation(A, B, x * stride, y * stride, stride);
     if (p.score > peak.score) peak = p;
   }
   const { dx, dy } = peak;
@@ -89,4 +89,73 @@ export async function recoverOffsets(B, cam, adj, graph) {
   const repaired = new Set(offsets.filter(o => o.accepted).map(o => o.a));
   graph.cuts = graph.cuts.filter(i => !repaired.has(i));
   return offsets;
+}
+
+// ncc 的输出使用共享缓冲区。把亮度、色度和有效重叠折成一个数后再做下一次比较。
+function quality(A, Z, cam, R) {
+  const [cost, , , overlap] = ncc(A, Z, cam, R, 1);
+  return (1 - cost) * Math.min(1, Math.sqrt(overlap / 0.55));
+}
+
+/** 用独立平移初值检查已接通的相邻帧。同一帧对只留一条边，避免对同一批像素重复计权。
+ * C 已经利用跨帧和闭环求解。没有第三帧验证、像素证据不足或新解与全局解矛盾时保留原边。
+ */
+export async function balanceOffsets(B, cam, links, C) {
+  const byA = new Map(links.filter(l => l.kind === 'adj').map(l => [l.a, l]));
+  const cache = new Map(), checks = [], edits = new Map();
+  B.reviewStart?.(byA.size);
+  const level = i => {
+    if (!cache.has(i)) cache.set(i, offsetLevel(B.rgb(i), B.w, B.h, B.skip));
+    return cache.get(i);
+  };
+  let last = performance.now();
+  for (const l of byA.values()) {
+    B.reviewStep?.();
+    if (performance.now() - last > 35) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (!B.live()) return null;
+      last = performance.now();
+    }
+    const { a, b } = l, prev = byA.get(a - 1), next = byA.get(b);
+    if ((!prev && !next) || !C[a] || !C[b]) continue;
+    for (const k of cache.keys()) if (k < a - 1) cache.delete(k);
+    const A = level(a), Z = level(b), p = pixelOffset(A, Z, cam, 4);
+    const check = { a, b, dx: p.dx * B.w / A.w, dy: p.dy * B.h / A.h, corr: p.corr, action: 'keep', weight: 1 };
+    checks.push(check);
+    if (p.corr < 0.45 || p.overlap < 0.4) continue;
+    const candidate = refine(A, Z, cam, p.R, 2, 0.016, 1e-4);
+    if (candidate.c1 < 0.65 || candidate.ov < 0.4) continue;
+    const R = candidate.R, delta = angleDeg(mul(R, tr(l.R)));
+    const direct = quality(A, Z, cam, l.R), pixel = quality(A, Z, cam, R);
+    // 同一个第三帧分别核对两个解。两侧都可用时选重叠和相关性较好的一侧。
+    const tests = [];
+    if (prev) tests.push({ k: a - 1, eval: u => quality(level(a - 1), Z, cam, mul(u, prev.R)) });
+    if (next) tests.push({ k: b + 1, eval: u => quality(A, level(b + 1), cam, mul(next.R, u)) });
+    const refs = tests.map(t => ({ k: t.k, old: t.eval(l.R), alt: t.eval(R) }));
+    const best = refs.sort((x, y) => Math.max(y.old, y.alt) - Math.max(x.old, x.alt))[0];
+    Object.assign(check, { deltaDeg: delta, direct, pixel, check: best.k, cross: best.old, pixelCross: best.alt });
+    if (Math.min(pixel, best.alt) < 0.62) continue;
+    const gain = pixel - direct, crossGain = best.alt - best.old;
+    const confidence = Math.min(1, (Math.min(pixel, best.alt) - 0.62) / 0.28);
+    const factor = delta / 0.6;
+    let weight = 1, action = 'keep', rotation = l.R;
+    if (factor < 1 && Math.abs(gain) < 0.06 && Math.abs(crossGain) < 0.06) {
+      weight += 0.5 * confidence * (1 - factor * factor);
+      action = 'agree';
+    } else if (factor > 1 && gain > -0.04 && crossGain > -0.04) {
+      // 两组像素都支持另一解时，再用含闭环的全局朝向作独立核对。
+      const expected = mul(C[b], tr(C[a]));
+      const closer = angleDeg(mul(R, tr(expected))) + 0.2 < angleDeg(mul(l.R, tr(expected)));
+      if (closer && gain > 0.06 && crossGain > 0.06 && refs.every(x => x.alt >= x.old - 0.04)) {
+        rotation = R; action = 'replace'; weight = 0.75;
+      } else {
+        // 同一段弧可以沿切线滑动。保留球面解，但降低它对相邻帧的约束。
+        weight = 1 / (1 + Math.min(3, confidence * (factor - 1)));
+        action = 'ambiguous';
+      }
+    } else continue;
+    Object.assign(check, { weight, action });
+    edits.set(l, { ...l, R: rotation, sigma: l.sigma / Math.sqrt(weight) });
+  }
+  return { links: links.map(l => edits.get(l) || l), checks };
 }

@@ -31,7 +31,7 @@ function plateArc(h, upper) {
 
 // 在太阳坐标系中，改变天顶绕日的角度 ρ 只需平移天空图的方位。
 // 沿曲线约每 0.8° 取一点，两侧各偏离 2° 作背景。避开地景、22° 和 46° 圆晕。
-function templates(table, h) {
+export function arcTemplates(table, h) {
   const c = Math.cos(h * D2R), s = Math.sin(h * D2R);
   const polar = (x, y, z) => [Math.acos(Math.max(-1, Math.min(1, c * x + s * z))) * R2D, Math.atan2(-y, c * z - s * x) * R2D];
   const C = Math.cos(2 * D2R), S = Math.sin(2 * D2R);
@@ -49,7 +49,7 @@ function templates(table, h) {
         if (z < 0.05 || th < 23.3 || Math.abs(th - 45.8) < 1.25) { gap = true; continue; }
         const n = normz(cross([x, y, z], [l[i + 3] - l[i - 3], l[i + 4] - l[i - 2], l[i + 5] - l[i - 1]]));
         const side = d => polar(C * x + d * n[0], C * y + d * n[1], C * z + d * n[2]);
-        samples.push({ th, ph, a: side(S), b: side(-S), gap });
+        samples.push({ th, ph, a: side(S), b: side(-S), gap, dir: [x, y, z], normal: n });
         gap = false;
       }
     }
@@ -112,7 +112,7 @@ export function refineWithArcs(M, prior, zen, table, hFixed = null) {
   const lo = hFixed ?? Math.max(1, Math.floor(h0 - range)), hi = hFixed ?? Math.min(80, Math.ceil(h0 + range));
   let best = null;
   const scan = (h, min, max, step) => {
-    const curves = templates(table, h);
+    const curves = arcTemplates(table, h);
     for (let rho = min; rho <= max + 1e-6; rho += step) {
       const m = measure(sky, curves, rho);
       if (!m.score) continue;
