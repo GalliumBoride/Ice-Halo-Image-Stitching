@@ -96,12 +96,27 @@ On a phone the align buttons sit in a bar under the picture, and Video frames, O
 - Save and reopen a project. Alignments are also remembered in the browser: add the same photos again and they snap back into place.
 - English and Chinese. Chinese opens by default for visitors whose browser is set to Chinese or whose time zone is in China; a language chosen by hand is remembered.
 
+## Review an alignment in a project file
+
+After automatic alignment, select a frame and choose **Adjust**. For example, enable the upper tangent and circumzenith arcs and enter “Both arcs clear, no parhelic circle visible” in the optional **Observation** field in step 3. Place the frame, wait for alignment to finish and choose **Save project**. The JSON contains both the automatic estimate and your correction. Observations have no effect on alignment.
+
+| What to check | Project JSON (version 2) |
+|---|---|
+| Guides | `photos[].placement.guides` captures the selected radii, guide IDs, elevation and azimuth values, arcs and custom paths at manual placement. Check `shown` for overlay visibility and the arc status for availability. `analysis.selectedGuides` reflects the selection at save time. `observation` records what you saw. |
+| Source frame | Match `photos[].frame.videoId` to `videos[].id` for the filename, dimensions, duration and `selection` settings. `index` counts selected frames from zero, independent of layer order. `timeSec` is the requested time. `mediaTimeSec` is the browser-reported frame timestamp in seconds or `null` if unavailable. |
+| Placement | `placement.method` is `manual`, `anchor`, `propagated`, `auto`, `unplaced` or `restored` for older placements of unknown origin. `anchorTrackingIndices` and `frame.trackingIndex` refer to the same video's `tracking.timesSec`, which includes intermediate tracking frames. |
+| Position and correction | `az/el/roll` are sun-relative azimuth, elevation and image rotation in degrees. For placed frames, `sky` gives focal length in original pixels, horizontal and vertical fields of view, camera axes, corner directions clockwise from top left and pixel positions of the sun and zenith. Out-of-frame points and invalid directions are `null`. When available, compare `autoPose` with the final camera and read the angular change in `sky.rotationFromAutoDeg`. |
+| Zenith without a parhelic circle | Match `frame.autoComponent` to `videos[].automatic.shots[].component`. Check `zenith.how.rho` (`parhelic`, `mirror` or `level`), `how.h` (sun elevation source), `confidence` and `detail`. A candidate can have a score even if it was rejected. Shots without a located sun have null `sun` and `zenith`. After refitting the lens, `registration` and `frame.component` describe the latest registration while `automatic` retains the original analysis. |
+
+Older projects still open. The file contains filenames, notes, settings and any erase masks. Keep the source media separately. To resume, open the project and add photos with the same names and dimensions, or extract frames from the original video with the same range, interval, filename prefix, format and automatic alignment setting.
+
 ## Build
 
 ```
 npm install
 npm run build      # src/ → dist/IceHaloImageStitching.html and docs/index.html
-npm test           # geometry, sun position, halo-arc checks (incl. no broken arcs) and video stitching (fully automatic and from one hand-fitted frame) on a synthetic sky
+npm test           # geometry, sun position, arcs, project format and stitching on a synthetic sky
+node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-project.mjs  # headless Chrome, project save and reopen, frame extraction and manual correction
 npm run bake       # recompute the stored arcs with the engine (several minutes; only after changing the engine or the presets)
 npm run test:baked # stored arcs vs. the engine at random sun elevations
 npm run serve      # optional local preview

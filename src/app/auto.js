@@ -12,6 +12,7 @@
 //                       fx (可缺) = 分析过程的画面 (scanfx.js), land(照片[]) (可缺) = 刚放上的照片依次出现 }
 
 import { basis, camFromBasis, LENS } from './geom.js';
+import { cameraRecord, recordRegistration } from './project.js';
 import { staticMask } from '../vid/feat.js';
 import { solvePoses } from '../vid/graph.js';
 import { autoAlign, worldPose } from '../vid/pilot.js';
@@ -39,9 +40,13 @@ export function createAuto(api) {
    * 登记一组. photos[i] 对应第 ks[i] 张小图; rgb: 每张小图的 RGB (w × h × 3); times: 每张小图在视频里的时刻 (秒).
    * kf = 小图的长边 / 整帧等比缩小后的长边 (小图是居中裁出来的, 略小): 小图的 scale = 照片的 scale × kf.
    */
-  function addGroup({ photos, ks, w, h, kf = 1, fw = w, fh = h, rgb, times }) {
-    const g = { id: ++seq, w, h, kf, fw, fh, rgb, times, n: rgb.length, photos, ks, state: 'idle', progress: 0, stage: '', cam: null, links: null, cuts: null, comp: null, auto: null, run: 0, workers: [] };
-    photos.forEach((P, i) => { P.vg = g; P.vk = ks[i]; P.vAnchor = false; P.vAuto = false; });
+  function addGroup({ photos, ks, w, h, kf = 1, fw = w, fh = h, rgb, times, video }) {
+    const g = { id: ++seq, video, w, h, kf, fw, fh, rgb, times, n: rgb.length, photos, ks, state: 'idle', progress: 0, stage: '', cam: null, links: null, cuts: null, comp: null, auto: null, run: 0, workers: [] };
+    photos.forEach((P, i) => {
+      P.vg = g; P.vk = ks[i];
+      P.vAnchor = P.placed && P.placement?.method === 'anchor';
+      P.vAuto = P.placed && ['auto', 'propagated'].includes(P.placement?.method);
+    });
     groups.push(g);
     return g;
   }
@@ -160,6 +165,7 @@ export function createAuto(api) {
   async function analyse(g, given) {
     const run = ++g.run, N = g.n, live = () => g.run === run;
     g.state = 'running'; g.progress = 0; g.stage = given ? 'adj' : 'coarse'; g.links = null; g.auto = null;
+    if (g.video) g.video.state = 'running';
     api.refresh();
     await new Promise(r => setTimeout(r, 30));
     // 固定不动的台标 / 字幕条: 从全片各处取约 30 帧来判断
@@ -189,6 +195,8 @@ export function createAuto(api) {
       if (g.run !== run) return false;
     }
     g.state = 'done'; g.progress = 1; g.stage = '';
+    if (g.video) g.video.state = 'done';
+    recordRegistration(g);
     return true;
   }
 
@@ -200,12 +208,17 @@ export function createAuto(api) {
     const anchors = new Map(), byK = new Map();
     g.photos.forEach(P => { if (alive(P)) byK.set(P.vk, P); });
     for (const [k, P] of byK) if (P.vAnchor && P.placed) anchors.set(k, matOf(P));
-    const hand = anchors.size;
+    const hand = anchors.size, byComponent = new Map();
+    // 自动定位也会往 anchors 里加约束。先按镜头记下真正由用户指定的帧。
+    if (g.links) for (const k of anchors.keys()) {
+      const c = g.comp[k];
+      if (!byComponent.has(c)) byComponent.set(c, []);
+      byComponent.get(c).push(k);
+    }
     let autoUsed = 0;
     if (g.auto && g.links) {
-      const taken = new Set([...anchors.keys()].map(k => g.comp[k]));
       for (const s of g.auto.shots) {
-        if (taken.has(s.comp)) continue;
+        if (byComponent.has(s.comp)) continue;
         // 自动解已经逐帧用晕校正过。只固定第一帧再按帧间配准重解，会把其余帧的校正全部丢掉。
         // 用户接手的镜头仍只听手动锚点，其它镜头直接沿用最终朝向。
         for (let k = 0; k < g.n; k++) if (g.comp[k] === s.comp) anchors.set(k, worldPose(g.auto, k));
@@ -223,6 +236,11 @@ export function createAuto(api) {
       if (!C) { if (!P.placed) left++; continue; }
       P.lens = g.cam.lens; P.scale = g.cam.scale; P.fovSrc = 'set';
       camFromBasis(P, C.slice(0, 3), C.slice(3, 6), C.slice(6, 9));
+      const anchorTrackingIndices = byComponent.get(g.comp[k]);
+      P.placement = anchorTrackingIndices
+        ? { method: 'propagated', sunAlt: S.sun?.alt, anchorTrackingIndices }
+        : { method: 'auto', sunAlt: S.sun?.alt };
+      if (!anchorTrackingIndices) P.autoPose = { ...cameraRecord(P), sunAlt: g.auto.h };
       if (!P.placed) { placed++; landed.push(P); }
       P.placed = true; P.touched = true; P.vAuto = true;
     }
@@ -244,7 +262,7 @@ export function createAuto(api) {
     api.refresh();
     return fresh;
   }
-  const failed = g => err => { console.error(err); g.state = 'idle'; stop(g); if (fx) fx.end(g); api.toast(t('auto.none'), 9000); api.refresh(); };
+  const failed = g => err => { console.error(err); g.state = 'idle'; if (g.video) g.video.state = 'failed'; stop(g); if (fx) fx.end(g); api.toast(t('auto.none'), 9000); api.refresh(); };
 
   /** 全自动: 这组帧不用用户先对一帧. 开始了返回 true */
   function start(g) {
@@ -284,6 +302,7 @@ export function createAuto(api) {
     if (!g) return;
     if (g.stage === 'show' && fx) { fx.skip(); return; }           // 结果已经出来了, 只是在演示: 「跳过」
     stop(g); if (fx) fx.end(g); g.state = g.links ? 'done' : 'idle'; g.progress = 0; g.stage = '';
+    if (g.video) g.video.state = 'cancelled';
     api.toast(t('auto.cancelled'));
     api.refresh();
   }

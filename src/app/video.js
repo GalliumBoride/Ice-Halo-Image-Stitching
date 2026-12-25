@@ -4,7 +4,7 @@
 // 自动对齐 (开关默认开): 除了要拼的帧, 之间再取更密的小图 (约每 0.25 s 一张, 长边 640), 交给 auto.js 做帧间配准 —
 //   用户只要亲手对好一帧, 其余的自动跟上.
 //
-// api (main.js 提供): { t, addFiles(File[]), addVideoFrames(File[], 小图组 | null), toast(msg), download(blob, name) }
+// api (main.js 提供): { t, addVideoFrames(File[], 视频记录, 选帧记录[], 小图组 | null), toast(msg), download(blob, name) }
 
 import { ZipWriter } from './zip.js';
 
@@ -20,13 +20,17 @@ export function createVideoTool(api) {
   const num = id => { const v = parseFloat($(id).value); return Number.isFinite(v) ? v : 0; };
   const base = () => ($('vidPrefix').value.trim() || 'frame').replace(/[\\/:*?"<>|]+/g, '_');
   const stamp = sec => { const m = Math.floor(sec / 60), s = sec - 60 * m; return `${String(m).padStart(2, '0')}m${s.toFixed(2).padStart(5, '0')}s`; };
-  const nameOf = (sec, i) => `${base()}_${String(i + 1).padStart(3, '0')}_${stamp(sec)}.${fmt === 'png' ? 'png' : 'jpg'}`;
+  const nameOf = (sec, i, prefix = base(), format = fmt) => `${prefix}_${String(i + 1).padStart(3, '0')}_${stamp(sec)}.${format === 'png' ? 'png' : 'jpg'}`;
 
-  function times() {
+  function selection() {
+    const dur = vid.duration, fromSec = Math.max(0, Math.min(num('vidFrom'), dur));
+    const toSec = Math.max(fromSec, Math.min(num('vidTo') || dur, dur));
+    return { fromSec, toSec, everySec: Math.max(0.04, num('vidEvery')) };
+  }
+  function times({ fromSec, toSec, everySec } = selection()) {
     if (!file || !Number.isFinite(vid.duration)) return [];
-    const dur = vid.duration, a = Math.max(0, Math.min(num('vidFrom'), dur)), b = Math.max(a, Math.min(num('vidTo') || dur, dur)), step = Math.max(0.04, num('vidEvery'));
     const out = [];
-    for (let x = a; x <= b + 1e-6 && out.length < MAX_FRAMES; x += step) out.push(Math.min(x, Math.max(0, dur - 0.02)));
+    for (let x = fromSec; x <= toSec + 1e-6 && out.length < MAX_FRAMES; x += everySec) out.push(Math.min(x, Math.max(0, vid.duration - 0.02)));
     return out;
   }
   const autoOn = () => $('vidAuto').checked;
@@ -34,8 +38,8 @@ export function createVideoTool(api) {
    * 自动对齐时小图怎么取: 每两张要拼的帧之间均匀插 m − 1 张 (间隔约 A_STEP 秒), 所以第 i 张要拼的帧 = 第 i·m 张小图.
    * 小图 = 整帧等比缩到长边 ≤ 640 后居中裁到 8 的整数倍 (金字塔每级正好减半); kf = 裁完的长边 / 没裁的长边 (换算焦距用).
    */
-  function autoPlan() {
-    const ts = times(), n = ts.length;
+  function autoPlan(ts = times()) {
+    const n = ts.length;
     if (n < 2 || !vid.videoWidth) return null;
     // 十秒左右就扫完一圈的短片，隔 0.25 s 可能已转过半个短边。加密跟踪帧，保留用户选定的成片间隔。
     const step = Math.max(A_STEP / 2, Math.min(A_STEP, (ts[n - 1] - ts[0]) / 64));
@@ -61,7 +65,7 @@ export function createVideoTool(api) {
     $('vidProg').hidden = !busy;
   }
   function load(f) {
-    if (!f) return;
+    if (!f || busy) return;
     if (url) URL.revokeObjectURL(url);
     file = f; url = URL.createObjectURL(f);
     $('vidPrefix').value = f.name.replace(/\.[^.]+$/, '');
@@ -96,21 +100,28 @@ export function createVideoTool(api) {
    */
   function seek(sec) {
     return new Promise((res, rej) => {
-      let seeked = false, painted = !vid.requestVideoFrameCallback, done = false, t2 = 0;
-      const fin = () => { if (done || !seeked || !painted) return; done = true; clearTimeout(tm); clearTimeout(t2); res(); };
+      let seeked = false, painted = !vid.requestVideoFrameCallback, done = false, t2 = 0, callback, mediaTimeSec = null;
+      const cleanup = () => {
+        done = true; clearTimeout(tm); clearTimeout(t2);
+        vid.removeEventListener('seeked', onSeeked);
+        if (callback != null) vid.cancelVideoFrameCallback(callback);
+      };
+      const fin = () => { if (done || !seeked || !painted) return; cleanup(); res(mediaTimeSec); };
       const onSeeked = () => { vid.removeEventListener('seeked', onSeeked); seeked = true; t2 = setTimeout(() => { painted = true; fin(); }, 300); fin(); };
-      const tm = setTimeout(() => { if (done) return; done = true; vid.removeEventListener('seeked', onSeeked); clearTimeout(t2); rej(new Error('seek timeout')); }, 8000);
+      const tm = setTimeout(() => { cleanup(); rej(new Error('seek timeout')); }, 8000);
       vid.addEventListener('seeked', onSeeked);
-      if (vid.requestVideoFrameCallback) vid.requestVideoFrameCallback(() => { painted = true; fin(); });
+      if (vid.requestVideoFrameCallback) callback = vid.requestVideoFrameCallback((_, meta) => {
+        callback = null; mediaTimeSec = meta.mediaTime ?? null; painted = true; fin();
+      });
       vid.currentTime = sec;
     });
   }
   /**
-   * 逐帧取出: 每帧回调 onFrame(blob, name, i, n).
+   * 逐帧取出: 每帧回调 onFrame(blob, name, i, mediaTimeSec). 浏览器没报告帧时间戳时保留 null。
    * small (autoPlan 的结果): 同时取配准用的小图, 填进 small.rgb / small.ks (第几张小图是要拼的帧).
    */
-  async function extract(onFrame, small) {
-    const ts = times(), cv = document.createElement('canvas'), g = cv.getContext('2d');
+  async function extract(onFrame, small, ts = times()) {
+    const prefix = base(), format = fmt, cv = document.createElement('canvas'), g = cv.getContext('2d');
     cv.width = vid.videoWidth; cv.height = vid.videoHeight;
     const all = small ? small.all : ts, m = small ? small.m : 1;
     let sc = null, sg = null;
@@ -125,7 +136,7 @@ export function createVideoTool(api) {
     try {
       for (let k = 0; k < all.length; k++) {
         if (busy.stop) break;
-        await seek(all[k]);
+        const mediaTimeSec = await seek(all[k]);
         g.drawImage(vid, 0, 0, cv.width, cv.height);
         if (small) {
           sg.drawImage(cv, (small.w - small.fw) / 2, (small.h - small.fh) / 2, small.fw, small.fh);
@@ -135,9 +146,9 @@ export function createVideoTool(api) {
         }
         if (k % m === 0) {
           const i = k / m;
-          const blob = await new Promise(r => cv.toBlob(r, fmt === 'png' ? 'image/png' : 'image/jpeg', 0.94));
+          const blob = await new Promise(r => cv.toBlob(r, format === 'png' ? 'image/png' : 'image/jpeg', 0.94));
           if (small) small.ks.push(k);
-          await onFrame(blob, nameOf(ts[i], i), i, ts.length);
+          await onFrame(blob, nameOf(ts[i], i, prefix, format), i, mediaTimeSec);
         }
         $('vidBar').style.width = (100 * (k + 1) / all.length).toFixed(1) + '%';
         $('vidProgText').textContent = t('vid.progress', { i: Math.floor(k / m) + 1, n: ts.length });
@@ -147,13 +158,25 @@ export function createVideoTool(api) {
   }
 
   async function addToStitching() {
-    const n = times().length;
+    const range = selection(), ts = times(range), n = ts.length;
     if (n > MAX_ADD) { $('vidNote').textContent = t('vid.tooMany', { n, max: MAX_ADD }); return; }
-    const files = [], small = autoOn() ? autoPlan() : null;
-    const ok = await extract(async (blob, name) => { files.push(new File([blob], name, { type: blob.type, lastModified: Date.now() })); }, small);
+    const files = [], frames = [], small = autoOn() ? autoPlan(ts) : null;
+    const video = {
+      id: 'v-' + Date.now().toString(36), name: file.name, sizeBytes: file.size,
+      width: vid.videoWidth, height: vid.videoHeight, durationSec: vid.duration,
+      selection: { ...range, prefix: base(), format: fmt, autoRequested: autoOn(), planned: n },
+      state: autoOn() ? 'idle' : 'disabled',
+    };
+    const ok = await extract((blob, name, index, mediaTimeSec) => {
+      files.push(new File([blob], name, { type: blob.type }));
+      frames.push({ videoId: video.id, index, timeSec: ts[index], mediaTimeSec, trackingIndex: small ? small.ks[index] : null });
+    }, small, ts);
     if (!files.length) return;
+    video.selection.stopped = !ok;
+    video.selection.extracted = files.length;
+    if (small) video.tracking = { width: small.w, height: small.h, scaleFactor: small.kf, timesSec: small.times };
     dlg.hidden = true;
-    await api.addVideoFrames(files, small && small.rgb.length >= 2 ? { w: small.w, h: small.h, kf: small.kf, fw: small.fw, fh: small.fh, rgb: small.rgb, ks: small.ks, times: small.times, names: files.map(f => f.name) } : null);
+    await api.addVideoFrames(files, video, frames, small);
     if (!ok) api.toast(t('vid.stopped', { n: files.length }));
   }
 

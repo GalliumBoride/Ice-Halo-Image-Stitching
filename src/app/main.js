@@ -22,6 +22,7 @@ import { createTour } from './tour.js';
 import { createVideoTool } from './video.js';
 import { createAuto } from './auto.js';
 import { createScanFx } from './scanfx.js';
+import { guideSnapshot, photoRecord, projectData, referencedVideos } from './project.js';
 
 /* global WORKER_SRC, VID_WORKER_SRC, BAKED_INDEX, BAKED_B64 */
 const STORE = 'ice-halo-image-stitching.v1', STORE_LANG = 'ice-halo-image-stitching.lang', STORE_TOUR = 'ice-halo-image-stitching.tour', STORE_FX = 'ice-halo-image-stitching.fx';
@@ -85,6 +86,7 @@ const S = {
   proc: { usm: false, amount: USM_DEFAULT.amount, radius: USM_DEFAULT.radius, br: false, brMode: 'scr' },
 };
 let remembered = {};                    // 照片标识 → 上次的相机 (自动保存 / 项目文件), 再次添加同一张照片时套用
+const videos = new Map();               // 一次拆帧一条记录，只含可序列化的来源和诊断
 let R = null;                           // GPU 渲染器
 let SW = 800, SH = 600, DPR = 1;
 let photoSeq = 0;
@@ -98,6 +100,14 @@ const gainOf = p => (S.exp.exposure ? (p.autoGain || 1) : 1) * Math.pow(2, p.ev 
 const tintOf = p => (S.exp.wb && p.autoTint) || null;          // 白平衡 [红, 绿, 蓝]; null = 不改
 const procOf = () => ({ usm: S.proc.usm ? { amount: S.proc.amount, radius: S.proc.radius } : null, br: S.proc.br ? S.proc.brMode : null });
 const keyOf = (name, w, h) => `${name}|${w}x${h}`;
+// 用户可能给不同视频设了相同的帧文件名前缀。用来源和取帧时刻区分，仍能读旧的按文件名存的项目。
+function recordKey(name, w, h, frame) {
+  const key = keyOf(name, w, h), v = videos.get(frame?.videoId);
+  if (!v) return key;
+  // 同名同一时刻在不同的选帧方案里可能对应不同的跟踪帧和锚点。
+  const { fromSec, toSec, everySec, autoRequested } = v.selection || {};
+  return JSON.stringify([key, v.name, v.sizeBytes, frame.timeSec, fromSec, toSec, everySec, autoRequested]);
+}
 
 // ---------------------------------------------------------------- 小工具: 只在值变了时才写 DOM
 const cache = new WeakMap();
@@ -474,8 +484,26 @@ async function reuploadAll() {
 
 /** 套用记住的相机 (自动保存或项目文件). 返回是否直接放回了天球 */
 function applySaved(P) {
-  const sv = remembered[P.key];
+  const key = keyOf(P.name, P.ow, P.oh);
+  let sv = remembered[P.key] || remembered[key];
+  if (!sv && !P.frame) {
+    // 另存成照片再添加时，只有来源唯一才恢复视频信息。
+    const matches = Object.values(remembered).filter(r => r?.frame && keyOf(r.name, r.width, r.height) === key);
+    if (matches.length === 1) sv = matches[0];
+  }
   if (!sv) return false;
+  if (sv.frame && videos.has(sv.frame.videoId)) {
+    if (!P.frame) {
+      P.frame = { ...sv.frame };
+      P.key = recordKey(P.name, P.ow, P.oh, P.frame);
+    } else {
+      const v = videos.get(P.frame.videoId), old = videos.get(sv.frame.videoId);
+      P.frame.component = sv.frame.component; P.frame.autoComponent = sv.frame.autoComponent;
+      v.registration = old.registration; v.automatic = old.automatic;
+    }
+  }
+  P.observation = typeof sv.observation === 'string' ? sv.observation.slice(0, 500) : undefined;
+  P.autoPose = sv.autoPose && ['az', 'el', 'roll'].every(k => Number.isFinite(sv.autoPose[k])) ? sv.autoPose : undefined;
   if (LENS[sv.lens] && sv.lens !== 'equirect') P.lens = sv.lens;
   if (Number.isFinite(sv.scale) && sv.scale > 0) P.scale = clampScale(P.lens, sv.scale); else if (Number.isFinite(sv.fov)) P.fov = sv.fov;
   for (const k of ['az', 'el', 'roll', 'ev']) if (Number.isFinite(sv[k])) P[k] = sv[k];
@@ -489,6 +517,7 @@ function applySaved(P) {
   if (!S.sun.locked && !placedList().length) { S.sun.alt = sv.sunAlt; S.sun.locked = true; guideCache.key = ''; requestArcs(); }
   if (Math.abs(S.sun.alt - sv.sunAlt) > 0.051) return false;
   P.placed = true;
+  P.placement = ['manual', 'anchor', 'auto', 'propagated'].includes(sv.placement?.method) ? sv.placement : { method: 'restored' };
   return true;
 }
 
@@ -513,33 +542,39 @@ function afterAdd(newOnes) {
   save(); refresh();
 }
 
-async function addFiles(fileList) {
-  if (!R || !R.ok) { toast(t('toast.noGL'), 9000); return; }
+async function addFiles(fileList, frames) {
+  if (!R || !R.ok) { toast(t('toast.noGL'), 9000); return []; }
   const files = [...fileList].filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|avif|bmp|gif)$/i.test(f.name));
   const out = [];
   let i = 0;
   for (const f of files) {
     setStatus(t('status.loading', { i: ++i, n: files.length }));
-    try { out.push(await loadFile(f)); } catch (e) { toast(t('toast.failed', { name: f.name })); }
+    try {
+      const p = await loadFile(f);
+      if (frames) {
+        p.frame = frames[i - 1];
+        p.key = recordKey(p.name, p.ow, p.oh, p.frame);
+      }
+      out.push(p);
+    } catch (e) { toast(t('toast.failed', { name: f.name })); }
   }
   setStatus(null);
   afterAdd(out);
+  return out;
 }
 
-/**
- * 视频里取出的帧. grp (可为 null) = 配准用的小图 { w, h, kf, rgb, ks, times, names }: 这些帧登记成一组,
- * 用户对好其中一帧放上天球后, 其余的自动对齐 (auto.js).
- */
-async function addVideoFrames(files, grp) {
-  const before = new Set(S.photos);
-  await addFiles(files);
-  if (!grp || !auto) return;
-  const fresh = S.photos.filter(p => !before.has(p)), photos = [], ks = [];
-  grp.names.forEach((name, i) => { const P = fresh.find(p => p.name === name); if (P && i < grp.ks.length) { photos.push(P); ks.push(grp.ks[i]); } });
-  if (photos.length < 2 || photos.every(p => p.placed)) return;      // 全都从存档恢复好了: 不用再对
-  const g = auto.addGroup({ photos, ks, w: grp.w, h: grp.h, kf: grp.kf, fw: grp.fw, fh: grp.fh, rgb: grp.rgb, times: grp.times });
+// 关掉自动对齐、只取一帧、或从存档恢复时也要保留来源。按拆帧序号关联，解码失败不影响后续帧。
+async function addVideoFrames(files, video, frames, grp) {
+  videos.set(video.id, video);
+  const photos = await addFiles(files, frames);
+  if (!photos.length) { videos.delete(video.id); return; }
+  if (photos.every(p => p.placed)) { video.state = 'restored'; return; }
+  if (!grp || photos.length < 2 || !auto) return;
+  const g = auto.addGroup({ ...grp, video, photos, ks: photos.map(p => p.frame.trackingIndex) });
   const first = S.photos.indexOf(photos.find(p => !p.placed));
   if (S.mode === 'align' && first >= 0) { S.cur = first; S.zoom = 1; S.panX = S.panY = 0; }
+  // 整组都来自保存过的解时，保留用户留下的待对齐帧。下次放置锚帧才重新配准。
+  if (video.registration && photos.every(p => p.touched)) { video.state = 'restored'; return; }
   // 全自动: 不用先对一帧. 帧太少 (起不来) 才退回「对好一帧, 其余跟上」
   if (auto.start(g)) { if (!(fx && fx.on)) toast(t('auto.startFull', { n: photos.length }), 9000); }      // 开着「分析过程」时画面上自己会说在做什么
   else toast(tx('auto.hint', { n: photos.length - 1 }), 12000);
@@ -579,6 +614,7 @@ function place() {
   if (!P || P.placed || S.mode !== 'align') return;
   if (auto.busy(P)) { toast(t('auto.busy')); return; }
   P.placed = true; P.touched = true; S.pickSun = false;
+  P.placement = { method: P.vg ? 'anchor' : 'manual', sunAlt: S.sun.alt, guides: currentGuides() };
   let msg = t('toast.placed');
   if (!S.sun.locked) { S.sun.locked = true; msg += ' ' + t('toast.sunLocked'); setOpen('step2', false); }
   // 视频里的帧: 这一帧当锚点, 同组其余的帧自动对齐 (提示和切到全景都由 auto 管)
@@ -602,7 +638,7 @@ function unplace() {
   const P = cur();
   if (!P || !P.placed) return;
   if (auto.busy(P)) { toast(t('auto.busy')); return; }
-  P.placed = false; auto.onUnplaced(P);
+  P.placed = false; P.placement = null; auto.onUnplaced(P);
   if (S.mode !== 'align') { const i = S.cur; setMode('align'); S.cur = i; S.zoom = 1; S.panX = S.panY = 0; }
   scheduleGains();
   toast(t('toast.canAdjust'));
@@ -934,6 +970,7 @@ function selectedGuides() {
   return [...G.radii.map(r => t('g.halo', { r })), ...GUIDES.filter(g => G.on[g[0]]).map(g => t('g.' + g[0])),
     ...ARCS.filter(a => G.arcs[a[0]]).map(a => t('a.' + a[0])), ...G.custom.filter(c => c.on !== false).map(customLabel)];
 }
+function currentGuides() { return guideSnapshot(S, GUIDES, ARCS, arcLines, selectedGuides()); }
 function originalDescription(P, file, w, h) {
   const facts = [[t('exp.source'), P.name], [t('s3.lens'), tMap('s3.lensNames')[P.lens]],
     [t('s2.title'), S.sun.alt + '°'], ...['az', 'el', 'roll', 'fov'].filter(k => Number.isFinite(P[k])).map(k => [t('s3.' + k), +P[k].toFixed(4) + '°']),
@@ -1032,24 +1069,19 @@ function showExport(blob, file, doc, base, W, H) {
 function closeDialogs() { $('dlgExport').hidden = true; $('dlgHelp').hidden = true; if (video && !video.busy) video.close(); }
 
 // ---------------------------------------------------------------- 保存 / 项目文件
-function photoRecord(p, withMask) {
-  return {
-    name: p.name, width: p.ow, height: p.oh, lens: p.lens, scale: +p.scale.toPrecision(10), fov: Number.isFinite(p.fov) ? +p.fov.toFixed(4) : undefined, az: +p.az.toFixed(4), el: +p.el.toFixed(4), roll: +p.roll.toFixed(4),
-    placed: p.placed, visible: p.visible, ev: p.ev, sunAlt: S.sun.alt,
-    mask: withMask && p.masked && p.mask ? p.mask.canvas.toDataURL('image/png') : undefined,
-  };
-}
 function settingsData() {
   const G = S.guides;
   return {
     sun: { alt: S.sun.alt }, lastLens: S.lastLens,
-    guides: { on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(({ path, mode, complete, on }) => ({ path, mode, complete, on })), width: G.width, opacity: G.opacity },
+    guides: { show: G.show, on: G.on, radii: G.radii, altVals: G.altVals, azVals: G.azVals, arcs: G.arcs, custom: G.custom.map(({ path, mode, complete, on }) => ({ path, mode, complete, on })), width: G.width, opacity: G.opacity },
     view: S.view, exp: S.exp, proc: S.proc, aids: { enhance: S.aids.enhance, showPlaced: S.aids.showPlaced }, moveMode: S.moveMode, fovEdge: S.fovEdge,
   };
 }
 function applySettings(d) {
   if (!d || typeof d !== 'object') return;
   const G = S.guides, g = d.guides || {};
+  if (typeof g.show === 'boolean') G.show = g.show;
+  if (Array.isArray(d.videos)) for (const v of d.videos) if (typeof v?.id === 'string') videos.set(v.id, v);
   if (g.on) G.on = { ...g.on };
   if (Array.isArray(g.radii)) G.radii = g.radii.filter(Number.isFinite).slice(0, 12);
   if (Array.isArray(g.altVals)) G.altVals = g.altVals.filter(Number.isFinite).slice(0, 24);
@@ -1082,14 +1114,18 @@ function applySettings(d) {
   if (d.sun && Number.isFinite(d.sun.alt) && !S.sun.locked) S.sun.alt = clamp(d.sun.alt, -10, 90);
 }
 let customSeq = 0, saveTimer = 0;
+function saveLocal() {
+  clearTimeout(saveTimer);
+  for (const p of S.photos) if (p.touched || p.placed || p.observation != null) remembered[p.key] = photoRecord(p, S.sun.alt);
+  const keys = Object.keys(remembered);
+  if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete remembered[k];
+  try {
+    localStorage.setItem(STORE, JSON.stringify({ ...settingsData(), remembered, videos: referencedVideos(Object.values(remembered), videos) }));
+  } catch (e) { /* 存不了 (隐私模式等) 就算了 */ }
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    for (const p of S.photos) if (p.touched || p.placed) remembered[p.key] = photoRecord(p, false);
-    const keys = Object.keys(remembered);
-    if (keys.length > 300) for (const k of keys.slice(0, keys.length - 300)) delete remembered[k];
-    try { localStorage.setItem(STORE, JSON.stringify({ ...settingsData(), remembered })); } catch (e) { /* 存不了 (隐私模式等) 就算了 */ }
-  }, 300);
+  saveTimer = setTimeout(saveLocal, 300);
 }
 function restore() {
   try {
@@ -1100,9 +1136,9 @@ function restore() {
   } catch (e) { /* 存档坏了: 用默认值 */ }
 }
 function saveProject() {
-  const data = { app: 'ice-halo-image-stitching', version: 1, saved: new Date().toISOString(), ...settingsData(), sun: { alt: S.sun.alt, locked: S.sun.locked }, photos: S.photos.map(p => photoRecord(p, true)) };
+  const data = projectData(S, settingsData(), currentGuides(), videos);
   download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `halo-stitch-project-${stampName()}.json`);
-  toast(t('toast.projSaved'));
+  toast(t(auto.running() ? 'toast.projPartial' : 'toast.projSaved'));
 }
 async function openProject(file) {
   let d;
@@ -1110,7 +1146,7 @@ async function openProject(file) {
   if (!d || d.app !== 'ice-halo-image-stitching' || !Array.isArray(d.photos)) { toast(t('toast.projBad')); return; }
   const hadPlaced = placedList().length > 0;
   applySettings(d);
-  for (const r of d.photos) if (r && r.name) remembered[keyOf(r.name, r.width, r.height)] = { ...r, sunAlt: Number.isFinite(r.sunAlt) ? r.sunAlt : d.sun && d.sun.alt };
+  for (const r of d.photos) if (r && r.name) remembered[recordKey(r.name, r.width, r.height, r.frame)] = { ...r, sunAlt: Number.isFinite(r.sunAlt) ? r.sunAlt : d.sun && d.sun.alt };
   if (!hadPlaced && d.sun && Number.isFinite(d.sun.alt)) { S.sun.alt = d.sun.alt; S.sun.locked = false; }
   let n = 0;
   for (const p of S.photos) if (!p.placed && applySaved(p)) n++;
@@ -1252,6 +1288,7 @@ function syncUI() {
   cls($('step3'), 'done', n > 0 && nPlaced === n); cls($('step3'), 'active', align && nPlaced < n);
   if (P) {
     txt($('phName'), P.name); attr($('phName'), 'title', P.name);
+    val($('phObservation'), P.observation || '');
     txt($('phState'), t(P.placed ? 's3.placed' : 's3.todo')); cls($('phState'), 'ok', P.placed); cls($('phState'), 'todo', !P.placed);
     txt($('phCount'), `${S.cur + 1} / ${n}`);
     dis($('btnPrev'), n < 2); dis($('btnNext'), n < 2);
@@ -1430,6 +1467,9 @@ function bind() {
   $('swEnh').addEventListener('change', e => { S.aids.enhance = e.target.checked; save(); refresh(); });
   $('swPlaced').addEventListener('change', e => { S.aids.showPlaced = e.target.checked; save(); refresh(); });
   $('btnPlace').addEventListener('click', place);
+  $('phObservation').addEventListener('input', e => {
+    if (cur()) { cur().observation = e.target.value; cache.delete(e.target); save(); }
+  });
   $('autoCancel').addEventListener('click', () => auto.cancel());
   $('autoFx').addEventListener('click', () => { if (fx) fx.toggle(); refresh(); });
   $('btnUnplace').addEventListener('click', unplace);
@@ -1499,7 +1539,7 @@ function bind() {
   $('zoomLevel').addEventListener('click', () => { resetZoom(); refresh(); });
   $('zoomIn').addEventListener('click', () => { zoomAt([SW / 2, SH / 2], 1.5); refresh(); });
   $('zoomOut').addEventListener('click', () => { zoomAt([SW / 2, SH / 2], 1 / 1.5); refresh(); });
-  $('btnGuides').addEventListener('click', () => { S.guides.show = !S.guides.show; refresh(); });
+  $('btnGuides').addEventListener('click', () => { S.guides.show = !S.guides.show; save(); refresh(); });
   let dragDepth = 0;
   plot.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; plot.classList.add('dropping'); });
   plot.addEventListener('dragover', e => e.preventDefault());
@@ -1531,7 +1571,7 @@ function bind() {
     if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(exported.text).then(() => toast(t('toast.copied')), fallback); else fallback();
   });
   new ResizeObserver(refresh).observe(plot);
-  window.addEventListener('beforeunload', () => { clearTimeout(saveTimer); for (const p of S.photos) if (p.touched || p.placed) remembered[p.key] = photoRecord(p, false); try { localStorage.setItem(STORE, JSON.stringify({ ...settingsData(), remembered })); } catch (e) { /* 忽略 */ } });
+  window.addEventListener('beforeunload', saveLocal);
 }
 
 // ---------------------------------------------------------------- 启动
@@ -1556,7 +1596,7 @@ const auto = createAuto({
   // 自动认出的太阳高度 (取到 0.1°: 正好落在预先算好的晕弧上)
   setSun: h => { S.sun.alt = clamp(Math.round(h * 10) / 10, -10, 90); S.sun.locked = true; S.sun.touched = true; guideCache.key = ''; requestArcs(); },
 });
-const video = createVideoTool({ t, addFiles, addVideoFrames, toast, download });
+const video = createVideoTool({ t, addVideoFrames, toast, download });
 const tour = createTour({
   S, t, cur, addSamples, place, setMode, setOpen, preset, doExport, refresh, setSun, requestArcs, closeDialogs,
   selectPhoto, exported: () => exported, isTouch: IS_TOUCH, isPhone, has,

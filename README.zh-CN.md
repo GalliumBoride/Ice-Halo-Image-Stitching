@@ -96,12 +96,27 @@
 - 保存和打开项目。对齐结果也会记在浏览器里：再次添加同样的照片，它们会自动回到原位。
 - 英文和中文界面。浏览器首选中文或时区在中国的访客，打开时默认中文；手动选过的语言会记住。
 
+## 用项目文件复盘一次对齐
+
+先用视频全自动对齐，再选一帧，点**调整对齐**。如果画面里只有上切弧、环天顶弧，就勾选这两条辅助线，在第 3 步的**观测备注**填“上切弧和环天顶弧清楚，未见幻日环”。对好后点**放上天球**，等配准结束，点顶栏的**保存项目**。一份 JSON 就能对照自动和手动结果。备注只用于记录，可以留空。
+
+| 想查什么 | 项目 JSON（版本 2） |
+|---|---|
+| 用过哪些辅助线 | `photos[].placement.guides` 记录手动放置当时的圆晕半径、勾选项、高度圈、方位线、晕弧和自定义光路。`shown` 表示叠线是否显示，弧的状态分为已算出、待计算、该高度不可用。`analysis.selectedGuides` 是保存时的选择。实际看见什么由 `observation` 记录。 |
+| 视频里的哪一帧 | `photos[].frame.videoId` 对应 `videos[].id`。每次拆帧分别保存文件名、尺寸、时长、`selection` 取帧设置。`index` 从 0 开始，按选取顺序计数，不随图层顺序改变。`timeSec` 是请求时刻，`mediaTimeSec` 是浏览器报告的帧时间戳，缺失时为 `null`。两者单位均为秒。 |
+| 谁确定了位置 | `placement.method` 包括手动 `manual`、手动锚帧 `anchor`、跟随锚帧 `propagated`、全自动 `auto`、待对齐 `unplaced` 和来源未知的旧存档 `restored`。`anchorTrackingIndices` 与 `frame.trackingIndex` 都指向该次拆帧的 `tracking.timesSec`，其中还包括只用于跟踪的小图。 |
+| 天球位置和改动 | 已放置的照片用 `az/el/roll` 表示相对太阳的方位、仰角、旋转（度）。`sky` 给出原图像素焦距、水平和垂直视场、相机右上前三轴、从左上角顺时针的四角方位和高度、太阳和天顶像素。画外点和像圈外方向为 `null`。有初始自动解时，`autoPose` 保留原值，`sky.rotationFromAutoDeg` 给出朝向变化的角度。 |
+| 没有幻日环时用了什么 | 用 `frame.autoComponent` 查 `videos[].automatic.shots[].component`。看 `zenith.how.rho`（幻日环 `parhelic`、对称轴 `mirror` 或端平假设 `level`）、`how.h`（太阳高度依据）、`confidence` 和 `detail`（含候选分数）。有候选也可能未采用。没定位到太阳的段落用 `sun: null` 和 `zenith: null`。手动改视场重算后，`registration` 和 `frame.component` 反映最新分段，`automatic` 保留先前的自动分析。 |
+
+仍可打开旧版项目。项目含文件名、备注、设置和已有的擦除遮罩，不含原图、视频或跟踪小图。继续编辑时先打开项目，再添加同名同尺寸的照片，或从原视频按相同范围、间隔、文件名前缀、格式和自动对齐选项重新取帧。
+
 ## 构建
 
 ```
 npm install
 npm run build      # src/ → dist/IceHaloImageStitching.html 和 docs/index.html
-npm test           # 几何、太阳位置、晕弧的自检（含弧不断链），以及合成天空上的视频拼接（全自动、亲手对一帧两种）
+npm test           # 几何、太阳位置、晕弧、项目格式和合成天空上的视频拼接
+node tools/cdp.mjs dist/IceHaloImageStitching.html tools/steps-project.mjs  # 无头 Chrome，保存与重开项目、视频拆帧和手动校正
 npm run bake       # 用引擎重新算存在页面里的弧（几分钟；只有改了引擎或预设才需要）
 npm run test:baked # 存的弧与引擎在随机太阳高度下对账
 npm run serve      # 可选的本地预览
